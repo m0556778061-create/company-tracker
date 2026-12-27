@@ -1,0 +1,556 @@
+"use strict";
+// === MODULE: store ===
+// The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
+const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
+const DEFAULT_REPO = "stock-investment-checker";
+const local = {
+  get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
+  set(key, value) { try { value == null ? localStorage.removeItem("crm-" + key) : localStorage.setItem("crm-" + key, JSON.stringify(value)); return true; } catch { return false; } },
+};
+const settings = { theme: "auto", style: "balanced", size: "normal", board: true, ...(local.get("settings") || {}) };
+let link = local.get("link"); // {owner, repo, token}
+let demo = false, db = EMPTY(), base = EMPTY(), sha = null, feed = null, saveState = "saved", saveTimer = null, saving = false, loadedAt = 0;
+const undoStack = [];
+const copy = (x) => JSON.parse(JSON.stringify(x));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isMap = (x) => x && typeof x === "object" && !Array.isArray(x);
+
+/** What changed here since `from`, applied on top of what changed elsewhere. */
+function merge(from, mine, theirs) {
+  if (same(mine, from)) return theirs;
+  if (same(theirs, from) || !isMap(mine) || !isMap(theirs)) return mine;
+  const out = {};
+  for (const key of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
+    const value = merge(isMap(from) ? from[key] : undefined, mine[key], theirs[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+class Trouble extends Error { constructor(status, text) { super(text); this.status = status; } }
+async function api(path, options = {}) {
+  let reply;
+  try {
+    reply = await fetch(`https://api.github.com/repos/${encodeURIComponent(link.owner)}/${encodeURIComponent(link.repo)}/${path}`, {
+      cache: "no-store", ...options,
+      headers: { Authorization: `Bearer ${link.token}`, Accept: options.accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+  } catch { throw new Trouble(0, "אין חיבור ל-GitHub. כדאי לבדוק את האינטרנט."); }
+  if (!reply.ok) throw new Trouble(reply.status, {
+    401: "קוד הגישה לא נכון, או שהתוקף שלו נגמר. צריך ליצור קוד חדש.",
+    403: "לקוד הגישה אין הרשאה לכתוב. צריך לבחור Contents ואז Read and write.",
+    404: "לא מצאתי את המאגר. כדאי לבדוק את השם, ושקוד הגישה נוצר עבורו." }[reply.status] || `GitHub החזיר תקלה (${reply.status}). אפשר לנסות שוב.`);
+  return reply;
+}
+const toBase64 = (text) => { let out = ""; for (const b of new TextEncoder().encode(text)) out += String.fromCharCode(b); return btoa(out); };
+const fromBase64 = (text) => new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s/g, "")), (c) => c.charCodeAt(0)));
+const clean = (x) => ({ ...EMPTY(), ...(isMap(x) ? x : {}) });
+
+async function readDb() {
+  try {
+    const file = await (await api("contents/data/crm.json")).json();
+    return { sha: file.sha, data: clean(JSON.parse(fromBase64(file.content))) };
+  } catch (error) {
+    if (error.status === 404) return { sha: null, data: EMPTY() };
+    if (error instanceof SyntaxError) throw new Trouble(1, "קובץ הנתונים ב-GitHub פגום, ולכן לא נגעתי בו.");
+    throw error;
+  }
+}
+async function load() {
+  feed = await (await api("contents/data/crm_feed.json", { accept: "application/vnd.github.raw+json" })).json();
+  const found = await readDb(), waiting = local.get("waiting"); // changes that were not sent before the page closed
+  const own = waiting && waiting.repo === link.owner + "/" + link.repo ? waiting : { base, db };
+  db = clean(merge(own.base, own.db, found.data)); base = found.data; sha = found.sha; loadedAt = Date.now(); undoStack.length = 0;
+  noteHistory();
+  if (!sha || !same(db, base)) await save();
+}
+/** Keeps how the price of each followed company moved from scan to scan. */
+function noteHistory() {
+  for (const c of feed.companies) {
+    const card = db.cards[c.ticker];
+    if (!card) continue;
+    card.name = c.name;
+    card.seen = { ...(card.seen || {}), [feed.date]: { price: c.price, signs: c.signs } };
+    const days = Object.keys(card.seen).sort();
+    for (const day of days.slice(0, -60)) delete card.seen[day];
+  }
+}
+async function save() {
+  if (demo || !link || saving) return;
+  clearTimeout(saveTimer); saving = true; saveState = "saving"; showSave();
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const sent = copy(db);
+      try {
+        const reply = await api("contents/data/crm.json", { method: "PUT", body: JSON.stringify({
+          message: "Update tracker", content: toBase64(JSON.stringify(sent, null, 1) + "\n"), ...(sha ? { sha } : {}) }) });
+        sha = (await reply.json()).content.sha; base = sent; break;
+      } catch (error) {
+        if (![409, 422].includes(error.status) || attempt >= 3) throw error;
+        const found = await readDb(); // changed from another computer: join both
+        db = clean(merge(base, db, found.data)); base = found.data; sha = found.sha; undoStack.length = 0;
+      }
+    }
+    saveState = same(db, base) ? "saved" : "waiting";
+    if (saveState === "saved") local.set("waiting", null); else saveTimer = setTimeout(save, 1500);
+  } catch (error) { saveState = "failed"; saveError = error.message; saveTimer = setTimeout(save, 30000); }
+  finally { saving = false; showSave(); }
+}
+let saveError = "";
+/** The only way to change data: remembers the state before it, keeps a local copy at once, and sends after a short pause. */
+function change(text, edit) {
+  undoStack.push(copy(db)); if (undoStack.length > 30) undoStack.shift();
+  edit(db); keep(); render();
+  if (text) toast(text, true);
+}
+function keep() {
+  if (demo) return;
+  local.set("waiting", { repo: link.owner + "/" + link.repo, base, db });
+  saveState = "waiting"; showSave(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 2500);
+}
+function undo() {
+  if (!undoStack.length) return toast("אין מה לבטל.");
+  db = undoStack.pop(); keep(); render(); toast("בוטל.");
+}
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+// === MODULE: dates ===
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const day = (text) => { const [y, m, d] = text.split("-").map(Number); return new Date(y, m - 1, d, 12); };
+const today = () => iso(new Date());
+const plus = (days, from = new Date()) => { const d = new Date(from); d.setDate(d.getDate() + days); return d; };
+const short = (text) => { const d = day(text); return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`; };
+const hebrewDate = (d) => { try { return new Intl.DateTimeFormat("he-u-ca-hebrew", { day: "numeric", month: "long", year: "numeric" }).format(d); } catch { return ""; } };
+/** Shabbat and the festivals on which no work is done, in Israel. */
+function restDay(d) {
+  if (d.getDay() === 6) return true;
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-u-ca-hebrew", { day: "numeric", month: "long" }).formatToParts(d).map((p) => [p.type, p.value]));
+    return ({ Tishri: [1, 2, 10, 15, 22], Nisan: [15, 21], Sivan: [6] }[parts.month] || []).includes(Number(parts.day));
+  } catch { return false; }
+}
+const workDay = (d) => { let out = new Date(d); while (restDay(out)) out = plus(1, out); return out; };
+function when(due) {
+  const gap = Math.round((day(due) - day(today())) / 864e5);
+  return gap === 0 ? "היום" : gap === 1 ? "מחר" : gap === -1 ? "אתמול" : gap < 0 ? `באיחור של ${-gap} ימים` : gap < 7 ? `בעוד ${gap} ימים` : short(due);
+}
+
+// === MODULE: ui ===
+const STAGES = { new: ["חדשה", "--new"], check: ["בבדיקה", "--check"], watch: ["במעקב", "--watch"], out: ["נפסלה", "--out"] };
+const TONES = { good: "🟢 יציבה יחסית", mixed: "🟡 צריך לברר", new: "⚪ לא נבדקה לעומק", bad: "🔴 סיכון גבוה" };
+const RISKS = { few: "מעט סימני סיכון", some: "כמה סימני סיכון", many: "הרבה סימני סיכון" };
+const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const view = { page: "today", open: null, search: "", tone: "", risk: "", star: false, sort: "tone", compare: [], chat: false, error: "" };
+const drafts = {}; // text being written, so that drawing the page again does not lose it
+const log = [];
+const app = document.getElementById("app");
+const company = (t) => feed.companies.find((c) => c.ticker === t);
+const card = (t) => db.cards[t] || {};
+const stageOf = (t) => (STAGES[card(t).stage] ? card(t).stage : "new");
+const nameOf = (t) => company(t)?.name || card(t).name || t;
+const touch = (d, t) => (d.cards[t] ||= { name: nameOf(t) });
+const option = (value, text, chosen) => `<option value="${esc(value)}"${value === chosen ? " selected" : ""}>${esc(text)}</option>`;
+const openTasks = () => Object.entries(db.tasks).filter(([, t]) => !t.done).sort((a, b) => (a[1].due || "9").localeCompare(b[1].due || "9"));
+const dueTasks = () => openTasks().filter(([, t]) => t.due && t.due <= today());
+/** Every company of the last scan, and the followed ones that left the list. */
+function everyone() {
+  const gone = Object.keys(db.cards).filter((t) => !company(t) && (card(t).stage || card(t).star || card(t).notes));
+  return [...feed.companies, ...gone.map((t) => {
+    const seen = Object.entries(card(t).seen || {}).sort().pop();
+    return { ticker: t, name: nameOf(t), english: "", about: "כבר לא ברשימת הזולות", tone: null, gone: true, price: seen?.[1].price ?? null, risk: null };
+  })];
+}
+const meter = (price) => `<div class="meter" role="img" aria-label="המחיר ${price} מתוך שווי 100"><i style="width:${Math.max(4, Math.min(100, price))}%"></i></div>`;
+const star = (t) => `<button class="star" data-act="star" data-id="${esc(t)}" aria-pressed="${!!card(t).star}" aria-label="סימון ${esc(nameOf(t))} בכוכב">${card(t).star ? "★" : "☆"}</button>`;
+const openButton = (t) => `<button class="link" data-act="open" data-id="${esc(t)}"><bdi>${esc(nameOf(t))}</bdi></button>`;
+const stagePicker = (t) => `<select data-change="stage" data-id="${esc(t)}" aria-label="שלב">${Object.entries(STAGES).map(([k, [text]]) => option(k, text, stageOf(t))).join("")}</select>`;
+let toastTimer;
+function toast(text, canUndo) {
+  document.getElementById("toast").innerHTML = `<div>${esc(text)}${canUndo ? '<button data-act="undo">ביטול</button>' : ""}</div>`;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (document.getElementById("toast").innerHTML = ""), 6000);
+}
+const saveText = () => demo ? "הדגמה: שום דבר לא נשמר" : { saved: "✓ הכול נשמר", saving: "שומר…", waiting: "שומר…", failed: "⚠️ עוד לא נשמר. " + saveError }[saveState];
+function showSave() { const el = document.getElementById("save"); if (el) el.textContent = saveText(); }
+
+function render() {
+  if (!feed) return;
+  const active = document.activeElement, id = active?.id, at = id && "selectionStart" in active ? active.selectionStart : null;
+  const scroll = document.querySelector(".panel")?.scrollTop, columns = [...document.querySelectorAll(".cards")].map((x) => x.scrollTop);
+  const open = [...document.querySelectorAll("details[id][open]")].map((x) => x.id);
+  const due = dueTasks().length;
+  const pages = { today: "היום", companies: "חברות", tasks: "משימות", compare: "השוואה", shares: "המניות שלי", settings: "הגדרות" };
+  app.innerHTML = `<div class="shell"><nav aria-label="תפריט"><div class="logo">מעקב חברות</div>${Object.entries(pages).map(([k, text]) =>
+    `<button data-act="page" data-id="${k}"${view.page === k ? ' aria-current="page"' : ""}>${text}${k === "tasks" && due ? `<span class="badge">${due}</span>` : ""}</button>`).join("")}
+    <div class="end"><div id="save">${esc(saveText())}</div>סריקה אחרונה: ${feed.date ? short(feed.date) : "אין"}</div></nav>
+    <main>${demo ? '<p class="demo">זו הדגמה עם חברות בדויות. <button class="plain" data-act="leave-demo">לחיבור הנתונים האמיתיים</button></p>' : ""}${SCREENS[view.page]()}</main></div>
+    ${view.open ? panel(view.open) : ""}${view.chat ? chat() : view.open ? "" : '<button class="main helper" data-act="chat">העוזר שלי</button>'}`;
+  for (const el of app.querySelectorAll("[data-draft]")) if (drafts[el.id] != null) el.value = drafts[el.id];
+  for (const x of open) document.getElementById(x)?.setAttribute("open", "");
+  document.querySelectorAll(".cards").forEach((x, i) => (x.scrollTop = columns[i] || 0));
+  const p = document.querySelector(".panel"); if (p && scroll) p.scrollTop = scroll;
+  const next = id && document.getElementById(id);
+  if (next) { next.focus({ preventScroll: true }); if (at != null) try { next.setSelectionRange(at, at); } catch { /* not a text box */ } }
+  const lines = document.querySelector(".log"); if (lines) lines.scrollTop = lines.scrollHeight;
+}
+
+// === MODULE: today ===
+function todayScreen() {
+  const now = new Date(), hour = now.getHours(), due = dueTasks(), c = feed.changes || {};
+  const fresh = feed.companies.filter((x) => stageOf(x.ticker) === "new" && x.tone !== "bad").slice(0, 5);
+  const checking = everyone().filter((x) => stageOf(x.ticker) === "check"), p = portfolio();
+  const names = (rows) => rows.map((r) => esc(nameOf(r.ticker) === r.ticker ? r.name : nameOf(r.ticker))).join(", ");
+  const news = [...(c.added || []).filter(company).map((t) => `<li><span class="grow">🆕 ${openButton(t)} נכנסה לרשימה</span></li>`),
+    c.dearer?.length ? `<li>⬆️ כבר לא נראות זולות: ${names(c.dearer)}</li>` : "", c.unchecked?.length ? `<li>❔ לא הצלחנו לבדוק הפעם: ${names(c.unchecked)}</li>` : ""].join("");
+  return `<div class="head"><div><h1>${hour < 5 ? "לילה טוב" : hour < 12 ? "בוקר טוב" : hour < 17 ? "צהריים טובים" : "ערב טוב"}</h1>
+    <p class="muted">${esc(new Intl.DateTimeFormat("he", { weekday: "long" }).format(now))}, ${esc(hebrewDate(now))} · ${short(today())}</p></div></div>
+    <div class="facts"><div><b class="num">${feed.companies.length}</b>נראות זולות</div><div><b class="num">${checking.length}</b>בבדיקה אצלך</div>
+    <div><b class="num">${due.length}</b>משימות להיום</div>${p.rows.length ? `<div><b class="num">${dollars(p.invested)}</b>השקעת במניות שיש לך</div>` : ""}</div>
+    <div class="two"><section class="box"><h2>מה לעשות היום</h2>${due.length ? `<ul class="list">${due.map(taskRow).join("")}</ul>` : '<p class="empty">אין משימות להיום.</p>'}</section>
+    <section class="box"><h2>להמשיך לברר</h2>${checking.length ? `<ul class="list">${checking.map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
+      return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span></li>`; }).join("")}</ul>`
+      : '<p class="empty">עוד לא התחלת לבדוק חברה. אפשר לבחור אחת מהרשימה "חדשות בשבילך".</p>'}</section>
+    <section class="box"><h2>חדשות בשבילך</h2>${fresh.length ? `<ul class="list">${fresh.map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span><br><span class="muted small">${esc(x.about)} · מחיר ${x.price} מתוך 100</span></span>
+      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל לבדוק</button></li>`).join("")}</ul>` : '<p class="empty">עברת על כולן.</p>'}</section>
+    <section class="box"><h2>מה השתנה בסריקה${c.date ? " של " + short(c.date) : ""}</h2>${news ? `<ul class="list">${news}</ul>` : `<p class="empty">${c.date ? "אין שינוי ברשימה." : "יופיע אחרי הסריקה הבאה."}</p>`}</section></div>
+    <p class="muted small" style="margin-top:18px">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p>`;
+}
+
+// === MODULE: companies ===
+function shown() {
+  const word = view.search.trim().toLowerCase(), tones = Object.keys(TONES), risks = Object.keys(RISKS);
+  return everyone().filter((c) => (!word || [c.name, c.english, c.ticker, c.about, c.country].join(" ").toLowerCase().includes(word))
+    && (!view.tone || c.tone === view.tone) && (!view.risk || c.risk === view.risk) && (!view.star || card(c.ticker).star))
+    .sort((a, b) => ({ tone: tones.indexOf(a.tone) - tones.indexOf(b.tone), price: 0, risk: risks.indexOf(a.risk) - risks.indexOf(b.risk), name: a.name.localeCompare(b.name, "he") })[view.sort] || (a.price ?? 999) - (b.price ?? 999));
+}
+const riskTag = (c) => c.risk ? `<span class="tag r-${c.risk}">${RISKS[c.risk]}${c.stop ? " 🛑" : ""}</span>` : "";
+function companiesScreen() {
+  const rows = shown();
+  return `<div class="head"><h1>חברות</h1><button data-act="board">${settings.board ? "להציג כטבלה" : "להציג כלוח"}</button><button data-act="csv">הורדה לאקסל</button></div>
+    <div class="row" style="margin-bottom:16px"><input id="search" type="search" placeholder="חיפוש חברה" aria-label="חיפוש חברה" value="${esc(view.search)}">
+    <select id="f-tone" data-filter="tone" aria-label="צבע">${option("", "כל הצבעים", view.tone)}${Object.entries(TONES).map(([k, t]) => option(k, t, view.tone)).join("")}</select>
+    <select id="f-risk" data-filter="risk" aria-label="סימני סיכון">${option("", "כל רמות הסיכון", view.risk)}${Object.entries(RISKS).map(([k, t]) => option(k, t, view.risk)).join("")}</select>
+    <select id="f-sort" data-filter="sort" aria-label="סדר">${option("tone", "סדר: לפי צבע", view.sort)}${option("price", "סדר: מהזול ליקר", view.sort)}${option("risk", "סדר: מעט סיכון קודם", view.sort)}${option("name", "סדר: לפי שם", view.sort)}</select>
+    <label class="row"><input id="f-star" type="checkbox" data-filter="star"${view.star ? " checked" : ""}> רק עם כוכב</label></div>
+    ${settings.board ? `<div class="board">${Object.entries(STAGES).map(([k, [text, color]]) => { const mine = rows.filter((c) => stageOf(c.ticker) === k);
+      return `<section class="col" data-drop="${k}" style="--c:var(${color})"><h2>${text}<span class="num">${mine.length}</span></h2><div class="cards">${mine.map(cardBox).join("") || '<p class="empty small">אפשר לגרור לכאן חברה</p>'}</div></section>`; }).join("")}</div>`
+      : `<div class="box scroll"><table><thead><tr><th></th><th>חברה</th><th>מה היא עושה</th><th>מחיר מתוך 100</th><th>מצב</th><th>סיכון</th><th>שלב</th></tr></thead><tbody>${rows.map((c) =>
+        `<tr><td>${star(c.ticker)}</td><td>${openButton(c.ticker)}</td><td>${esc(c.about)}</td><td class="num">${c.price ?? "–"}</td><td>${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}</td><td>${riskTag(c)}</td><td>${stagePicker(c.ticker)}</td></tr>`).join("") || '<tr><td colspan="7" class="empty">לא נמצאה חברה כזו.</td></tr>'}</tbody></table></div>`}`;
+}
+const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(c.ticker)}"><div class="top">${openButton(c.ticker)}${star(c.ticker)}</div>
+  <span class="muted small">${esc(c.about)}</span>${c.price != null ? `${meter(c.price)}<span class="small num">מחיר ${c.price} מתוך 100</span>` : ""}
+  <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}</span></article>`;
+
+// === MODULE: panel ===
+function panel(t) {
+  const c = company(t), mine = card(t), notes = Object.entries(mine.notes || {}).sort((a, b) => b[1].at.localeCompare(a[1].at));
+  const tasks = openTasks().filter(([, x]) => x.ticker === t), seen = Object.entries(mine.seen || {}).sort().slice(-8);
+  const dots = (rows, color) => `<ul class="dots" style="--c:var(${color})">${rows.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  const own = portfolio().rows.find((r) => r.ticker === t);
+  const questions = [...(c?.ask || []), ...Object.keys(mine.answers || {}).filter((q) => !(c?.ask || []).includes(q))];
+  return `<div class="veil" data-act="close"></div><aside class="panel stack" role="dialog" aria-modal="true" aria-label="${esc(nameOf(t))}">
+    <div class="row"><h1><bdi>${esc(nameOf(t))}</bdi></h1>${star(t)}<button id="close" class="push" data-act="close">סגירה</button></div>
+    <p class="muted">${c ? `${esc(c.about)} · ${esc(c.country)} · <bdi>${esc(c.english)}</bdi> · <bdi>${esc(t)}</bdi>` : "החברה כבר לא ברשימת הזולות. ההערות שלך נשמרו."}</p>
+    <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>` : ""}</div>
+    ${c ? `${c.cautions.map((w) => `<p class="alert${w.includes("🛑") ? " stop" : ""}">${esc(w)}</p>`).join("")}
+    <section class="box"><h2>המחיר: ${c.price} מתוך 100</h2>${meter(c.price)}<p style="margin-top:.5em">על כל 100 שהחברה שווה לפי החישוב, משלמים ${c.price}. אם הרווח יישאר כמו בשנה רגילה, יעברו ${c.years} שנים עד שהוא יגיע למחיר ששולם.</p>
+    ${seen.length > 1 ? `<p class="muted small num">איך זה זז: ${seen.map(([d, x]) => `${day(d).getDate()}.${day(d).getMonth() + 1}: ${x.price}`).join(" · ")}</p>` : ""}<p style="margin-top:.5em"><b>בקצרה:</b> ${esc(c.line)}</p></section>
+    <div class="two"><section class="box"><h2>מה טוב בה</h2>${dots(c.good, "--ok")}</section><section class="box"><h2>מה הסיכונים</h2>${dots(c.bad, "--bad")}</section></div>` : ""}
+    ${questions.length ? `<section class="box"><h2>מה לברר לפני שמחליטים</h2><p class="muted small">כותבים תשובה קצרה, והיא נשמרת לבד.</p>${questions.map((q, i) => `<div class="ask"><label for="q${i}">${mine.answers?.[q] ? "✓ " : ""}${esc(q)}</label><textarea id="q${i}" rows="1" data-change="answer" data-id="${esc(t)}" data-q="${esc(q)}" placeholder="מה מצאתי">${esc(mine.answers?.[q] || "")}</textarea></div>`).join("")}</section>` : ""}
+    <section class="box stack"><h2>ההערות שלי</h2><textarea id="note-${esc(t)}" data-draft aria-label="הערה חדשה" placeholder="למשל: פסלתי כי יש לה יותר מדי חובות"></textarea><div><button class="main" data-act="note" data-id="${esc(t)}">לשמור הערה</button></div>
+    ${notes.map(([id, n]) => `<div class="note"><div class="row muted small">${short(n.at.slice(0, 10))}<button class="plain danger push" data-act="drop-note" data-id="${esc(t)}" data-note="${esc(id)}">למחוק</button></div>${esc(n.text)}</div>`).join("")}</section>
+    <section class="box stack"><h2>תזכורות על החברה</h2>${tasks.length ? `<ul class="list">${tasks.map(taskRow).join("")}</ul>` : ""}${taskForm(t)}</section>
+    ${own ? `<section class="box"><h2>המניות שלי בחברה</h2><p>יש לך ${number(own.shares)} מניות, שקנית במחיר ממוצע של ${dollars(own.average)} למניה.</p></section>` : ""}
+    ${c ? `<details class="box" id="d-checks"><summary>כל מה שהכלי בדק</summary><div class="scroll"><table><tbody>${c.checks.map(([q, a, v]) => `<tr><th>${esc(q)}</th><td>${esc(a)}</td><td>${verdict(v)}</td></tr>`).join("")}</tbody></table></div>${c.why.length ? `<h3>למה אולי היא זולה</h3>${dots(c.why, "--info")}` : ""}</details>
+    ${c.note ? `<details class="box" id="d-news"><summary>חדשות, מנהלים ומתחרים</summary><div class="stack"><p><b>מה קרה:</b> ${esc(c.note.news)}</p><p><b>מי מנהל:</b> ${esc(c.note.people)}</p><p><b>מול מי היא מתחרה:</b> ${esc(c.note.rivals)}</p><p class="muted small">נבדק ב-${short(c.note.date)}, לפי תקצירים מהאינטרנט. לא מתעדכן לבד.</p></div></details>` : ""}` : ""}</aside>`;
+}
+const verdict = (v) => ({ good: '<span class="tag r-few">טוב</span>', care: '<span class="tag r-some">לשים לב</span>', info: '<span class="tag">לידיעה</span>' })[v];
+
+// === MODULE: tasks ===
+const taskRow = ([id, t]) => `<li><input type="checkbox" data-change="done" data-id="${esc(id)}" aria-label="בוצע: ${esc(t.text)}"${t.done ? " checked" : ""}><span class="grow">${t.done ? `<s class="muted">${esc(t.text)}</s>` : esc(t.text)}${t.ticker ? ` · ${openButton(t.ticker)}` : ""}<br>
+  <span class="small ${!t.done && t.due && t.due < today() ? "down" : "muted"}">${t.due ? when(t.due) : "בלי תאריך"}</span></span>${!t.done && t.due && t.due <= today() ? `<button class="plain" data-act="later" data-id="${esc(id)}">לדחות בשבוע</button>` : ""}<button class="plain danger" data-act="drop-task" data-id="${esc(id)}">למחוק</button></li>`;
+const taskForm = (t) => { const k = t || "all"; return `<div class="row"><input id="task-${esc(k)}" data-draft style="flex:1;min-width:11em" aria-label="מה לעשות" placeholder="מה לעשות? למשל: לבדוק את הדוח החדש"><input id="due-${esc(k)}" data-draft type="date" aria-label="מתי" value="${iso(workDay(plus(7)))}">
+  ${t ? "" : `<select id="task-company" data-draft aria-label="חברה">${option("", "בלי חברה", "")}${everyone().map((c) => option(c.ticker, c.name)).join("")}</select>`}<button class="main" data-act="task" data-id="${esc(t || "")}">להוסיף</button></div>`; };
+function tasksScreen() {
+  const open = openTasks(), done = Object.entries(db.tasks).filter(([, t]) => t.done).slice(-15).reverse();
+  return `<div class="head"><h1>משימות</h1></div><div class="stack"><section class="box">${taskForm("")}</section>
+    <section class="box"><h2>פתוחות</h2>${open.length ? `<ul class="list">${open.map(taskRow).join("")}</ul>` : '<p class="empty">אין משימות פתוחות.</p>'}</section>
+    ${done.length ? `<details class="box" id="d-done"><summary>בוצעו (${done.length})</summary><ul class="list">${done.map(taskRow).join("")}</ul></details>` : ""}
+    <p class="muted small">התזכורות מופיעות כשפותחים את המערכת. תאריך שיוצא בשבת או ביום טוב עובר ליום שאחריו.</p></div>`;
+}
+function addTask(text, ticker, due) {
+  const moved = due && restDay(day(due)), final = due ? iso(workDay(day(due))) : null;
+  change(`נוספה משימה${final ? ` ל-${short(final)}` : ""}.${moved ? " התאריך יצא בשבת או ביום טוב, ולכן הועבר." : ""}`, (d) => { d.tasks[newId()] = { text, ticker: ticker || null, due: final, done: null }; if (ticker) touch(d, ticker); });
+  return final;
+}
+
+// === MODULE: compare ===
+function compareScreen() {
+  const picked = view.compare.filter(company), rows = picked.map(company);
+  const questions = [...new Set(rows.flatMap((c) => c.checks.map((x) => x[0])))];
+  const line = (title, cell) => `<tr><th>${title}</th>${rows.map((c) => `<td>${cell(c)}</td>`).join("")}</tr>`;
+  return `<div class="head"><h1>השוואה בין חברות</h1></div><div class="row" style="margin-bottom:16px">${[0, 1, 2].map((i) => `<select id="cmp${i}" data-change="compare" data-id="${i}" aria-label="חברה ${i + 1}">${option("", i < 2 ? "לבחור חברה" : "עוד חברה (לא חובה)", picked[i] || "")}${feed.companies.filter((c) => c.ticker === picked[i] || !picked.includes(c.ticker)).map((c) => option(c.ticker, c.name, picked[i])).join("")}</select>`).join("")}</div>
+    ${rows.length < 2 ? '<p class="box empty">בוחרים שתי חברות, והן יופיעו כאן זו ליד זו.</p>' : `<div class="box scroll"><table><thead><tr><th></th>${rows.map((c) => `<th>${openButton(c.ticker)}</th>`).join("")}</tr></thead><tbody>
+    ${line("מה היא עושה", (c) => esc(c.about))}${line("מדינה", (c) => esc(c.country))}${line("מחיר מתוך 100", (c) => `<b class="num">${c.price}</b>${meter(c.price)}`)}${line("שנות רווח להחזר המחיר", (c) => `<span class="num">${c.years}</span>`)}
+    ${line("מצב", (c) => `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>`)}${line("סיכון", (c) => `${riskTag(c)} <span class="num">(${c.signs})</span>`)}${line("בקצרה", (c) => esc(c.line))}
+    ${questions.map((q) => line(esc(q), (c) => { const x = c.checks.find((r) => r[0] === q); return x ? `${verdict(x[2])} <span class="small">${esc(x[1])}</span>` : "אין נתון"; })).join("")}</tbody></table></div>
+    <p class="muted small" style="margin-top:12px">מחיר נמוך יותר לא אומר שהחברה טובה יותר. כדאי לקרוא גם את הסיכונים.</p>`}`;
+}
+
+// === MODULE: shares ===
+const number = (x) => new Intl.NumberFormat("he", { maximumFractionDigits: 4 }).format(x);
+const dollars = (x) => `<bdi>$${new Intl.NumberFormat("en", { maximumFractionDigits: 2, minimumFractionDigits: x % 1 ? 2 : 0 }).format(Math.abs(x))}</bdi>`;
+/** Shares held, at average cost. Sales take the average cost out with them. */
+function portfolio(trades = db.trades) {
+  const by = {};
+  for (const t of Object.values(trades).sort((a, b) => a.date.localeCompare(b.date) || (a.kind === "sell") - (b.kind === "sell"))) {
+    const r = (by[t.ticker] ||= { ticker: t.ticker, shares: 0, cost: 0, earned: 0, short: false });
+    if (t.kind === "sell") {
+      if (t.shares > r.shares + 1e-9) r.short = true;
+      const n = Math.min(t.shares, r.shares), average = r.shares ? r.cost / r.shares : 0;
+      r.earned += n * (t.price - average); r.cost -= n * average; r.shares -= n;
+    } else { r.shares += t.shares; r.cost += t.shares * t.price; }
+  }
+  const all = Object.values(by), rows = all.filter((r) => r.shares > 1e-9).map((r) => {
+    const q = feed.quotes?.[r.ticker];
+    return { ...r, average: r.cost / r.shares, quote: q, value: q ? q.price * r.shares : null };
+  });
+  const priced = rows.filter((r) => r.value != null);
+  return { rows, invested: rows.reduce((s, r) => s + r.cost, 0), value: priced.reduce((s, r) => s + r.value, 0), gain: priced.reduce((s, r) => s + r.value - r.cost, 0),
+    missing: rows.length - priced.length, earned: all.reduce((s, r) => s + r.earned, 0), short: all.some((r) => r.short) };
+}
+const gain = (x) => `<span class="${x >= 0 ? "up" : "down"}">${x >= 0 ? "רווח" : "הפסד"} ${dollars(x)}</span>`;
+function sharesScreen() {
+  const p = portfolio(), trades = Object.entries(db.trades).sort((a, b) => b[1].date.localeCompare(a[1].date));
+  return `<div class="head"><h1>המניות שלי</h1></div>${p.rows.length ? `<div class="facts"><div><b>${dollars(p.invested)}</b>השקעת במה שיש לך</div>${p.value ? `<div><b>${dollars(p.value)}</b>שווי לפי המחיר האחרון</div><div><b>${gain(p.gain)}</b>על הנייר, אם היית מוכר</div>` : ""}${p.earned ? `<div><b>${gain(p.earned)}</b>ממניות שכבר מכרת</div>` : ""}</div>` : ""}
+    <div class="stack"><section class="box stack"><h2>לרשום קנייה או מכירה</h2><p class="muted small">זה רק רישום בשבילך. המערכת לא קונה ולא מוכרת.</p><div class="row" style="align-items:end">
+    <label class="field">מה עשיתי<select id="tr-kind" data-draft>${option("buy", "קניתי")}${option("sell", "מכרתי")}</select></label>
+    <label class="field">חברה<select id="tr-ticker" data-change="trade-company">${everyone().map((c) => option(c.ticker, c.name, view.trade)).join("")}${option("*", "חברה אחרת…", view.trade)}</select></label>
+    ${view.trade === "*" ? '<label class="field">סימול בבורסה<input id="tr-other" data-draft dir="ltr" size="8" placeholder="AAPL"></label>' : ""}
+    <label class="field">כמה מניות<input id="tr-shares" data-draft type="number" min="0" step="any" style="width:7em"></label><label class="field">מחיר למניה, בדולרים<input id="tr-price" data-draft type="number" min="0" step="any" style="width:8em"></label>
+    <label class="field">תאריך<input id="tr-date" data-draft type="date" max="${today()}" value="${today()}"></label><button class="main" data-act="trade">לשמור</button></div></section>
+    ${p.rows.length ? `<section class="box scroll"><h2>מה יש לי</h2><table><thead><tr><th>חברה</th><th>מניות</th><th>מחיר קנייה ממוצע</th><th>שילמתי</th><th>מחיר אחרון</th><th>רווח או הפסד</th></tr></thead><tbody>${p.rows.map((r) => `<tr><td>${openButton(r.ticker)}</td><td class="num">${number(r.shares)}</td><td>${dollars(r.average)}</td><td>${dollars(r.cost)}</td>
+      <td>${r.quote ? `${dollars(r.quote.price)}<br><span class="muted small">${short(r.quote.date)}</span>` : '<span class="muted small">יגיע בסריקה הבאה</span>'}</td><td>${r.quote ? gain(r.value - r.cost) : "–"}</td></tr>`).join("")}</tbody></table>${p.missing && p.value ? `<p class="muted small">הסיכום לא כולל ${p.missing === 1 ? "חברה אחת" : p.missing + " חברות"} בלי מחיר.</p>` : ""}</section>` : ""}
+    ${trades.length ? `<details class="box" id="d-trades"><summary>כל הקניות והמכירות</summary><ul class="list">${trades.map(([id, t]) => `<li><span class="grow">${t.kind === "sell" ? "מכירה" : "קנייה"} · ${openButton(t.ticker)} · ${number(t.shares)} מניות ב-${dollars(t.price)} <span class="muted small">${short(t.date)}</span></span><button class="plain danger" data-act="drop-trade" data-id="${esc(id)}">למחוק</button></li>`).join("")}</ul></details>` : '<p class="box empty">עוד לא רשמת מניות.</p>'}
+    <p class="muted small">החישוב לא כולל מס, עמלות, דיבידנדים ושינוי בשער הדולר.</p></div>`;
+}
+
+// === MODULE: settings ===
+function settingsScreen() {
+  const pick = (key, title, options) => `<label class="field">${title}<select id="s-${key}" data-change="setting" data-id="${key}">${options.map(([v, t]) => option(v, t, settings[key])).join("")}</select></label>`;
+  return `<div class="head"><h1>הגדרות</h1></div><div class="stack"><section class="box"><h2>מראה</h2><div class="row">${pick("theme", "צבעים", [["auto", "כמו במחשב"], ["light", "בהיר"], ["dark", "כהה"]])}${pick("style", "צפיפות", [["balanced", "מאוזן"], ["airy", "מרווח"], ["dense", "צפוף"]])}${pick("size", "גודל", [["normal", "רגיל"], ["big", "גדול"]])}</div></section>
+    <section class="box stack"><h2>גיבוי</h2><p>הנתונים נשמרים ב-GitHub, וכל גרסה קודמת נשארת שם. אפשר גם להוריד עותק למחשב.</p><div class="row"><button data-act="backup">להוריד גיבוי</button><button data-act="csv">הורדה לאקסל</button><label><input id="restore" type="file" accept=".json" data-change="restore" hidden><button data-act="restore">לשחזר מגיבוי</button></label></div></section>
+    ${demo ? "" : `<section class="box stack"><h2>החיבור ל-GitHub</h2><p>מחובר אל <code>${esc(link.owner)}/${esc(link.repo)}</code>. קוד הגישה שמור בדפדפן הזה בלבד. במחשב שאנשים אחרים משתמשים בו, כדאי להתנתק בסוף.</p><div class="row"><button data-act="refresh">לרענן נתונים</button><button class="danger" data-act="disconnect">להתנתק מהמחשב הזה</button></div></section>`}
+    <section class="box"><h2>קיצורים במקלדת</h2><p><code>/</code> חיפוש · <code>Esc</code> סגירה · <code>Ctrl+Z</code> ביטול הפעולה האחרונה</p></section></div>`;
+}
+function applySettings() {
+  const root = document.documentElement, dark = settings.theme === "dark" || (settings.theme === "auto" && matchMedia("(prefers-color-scheme:dark)").matches);
+  root.dataset.theme = dark ? "dark" : "light"; root.dataset.style = settings.style; root.dataset.size = settings.size;
+}
+function download(name, text, type) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+function csv() {
+  // A leading apostrophe keeps Excel from running a cell as a formula.
+  const cell = (x) => `"${String(x ?? "").replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
+  const rows = everyone().map((c) => [c.name, c.ticker, c.about, c.country, c.price, c.tone ? TONES[c.tone].slice(2).trim() : "", RISKS[c.risk], STAGES[stageOf(c.ticker)][0], Object.values(card(c.ticker).notes || {}).map((n) => n.text).join(" | ")]);
+  download(`חברות-${today()}.csv`, "\ufeff" + [["חברה", "סימול", "מה היא עושה", "מדינה", "מחיר מתוך 100", "מצב", "סיכון", "שלב", "הערות"], ...rows].map((r) => r.map(cell).join(",")).join("\r\n"), "text/csv");
+}
+
+// === MODULE: assistant ===
+// Works by fixed words, inside the browser. Nothing is sent to any outside service.
+const HELLO = "שלום! אפשר לבקש ממני בעברית פשוטה. למשל:";
+const EXAMPLES = ["מה לעשות היום", "חברות עם מעט סיכון", "מה השתנה", "כמה השקעתי"];
+function chat() {
+  const chips = (rows) => rows?.length ? `<div class="chips">${rows.map(([text, act, id]) => `<button data-act="${act}" data-id="${esc(id)}">${esc(text)}</button>`).join("")}</div>` : "";
+  return `<section class="chat" role="dialog" aria-label="העוזר שלי"><header><b>העוזר שלי</b><button class="plain" data-act="chat">סגירה</button></header><div class="log" aria-live="polite"><div class="say">${HELLO}${chips(EXAMPLES.map((x) => [x, "ask", x]))}</div>
+    ${log.map((m) => `<div class="say${m.me ? " me" : ""}">${esc(m.text)}${chips(m.chips)}</div>`).join("")}</div><form data-form="chat"><input id="chat-text" data-draft autocomplete="off" aria-label="בקשה לעוזר" placeholder="למשל: תזכיר לי לבדוק את צים מחר"><button class="main">שליחה</button></form></section>`;
+}
+function findCompanies(text) {
+  const low = ` ${text.toLowerCase()} `, found = [];
+  for (const c of everyone()) {
+    const names = [c.name.toLowerCase(), c.ticker.toLowerCase(), (c.english || "").toLowerCase().split(/[\s,]+/).slice(0, 2).join(" "), (c.english || "").toLowerCase().split(/[\s,]+/)[0]];
+    const at = Math.min(...names.filter((n) => n.length > 2).map((n) => { const m = low.match(new RegExp(`(?:^|[\\s,."'(:])(?:[ולבהמש]?את |[ולבהמש]-?)?(${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=[\\s,.?!:)"']|$)`)); return m ? m.index : Infinity; }));
+    if (at < Infinity) found.push([at, c.ticker]);
+  }
+  return found.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+}
+const NUMBERS = { "שני": 2, "שתי": 2, "שלושה": 3, "שלוש": 3, "ארבעה": 4, "ארבע": 4, "חמישה": 5, "חמש": 5, "שישה": 6, "שש": 6, "שבעה": 7, "עשרה": 10 };
+/** {due, rest}: a date written in words, and the text without it. */
+function readDate(text) {
+  const now = new Date(); let due = null, rest = text;
+  const take = (pattern, make) => { if (due) return; const m = rest.match(pattern); if (!m) return; const d = make(m); if (d) { due = d; rest = rest.replace(m[0], " "); } };
+  const months = (n) => { const d = new Date(now); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(now.getDate(), new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return d; };
+  const count = (x) => Number(x) || NUMBERS[x];
+  take(/מחרתיים/, () => plus(2)); take(/מחר/, () => plus(1)); take(/היום/, () => now);
+  take(/בעוד שבועיים/, () => plus(14)); take(/בעוד שבוע/, () => plus(7)); take(/בעוד חודשיים/, () => months(2)); take(/בעוד חודש/, () => months(1)); take(/בעוד יומיים/, () => plus(2));
+  take(/בעוד (\S+) (ימים|שבועות|חודשים)/, (m) => { const n = count(m[1]); return n && n < 1000 ? (m[2] === "חודשים" ? months(n) : plus(m[2] === "שבועות" ? n * 7 : n)) : null; });
+  take(/ב-?(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?/, (m) => { const make = (y) => new Date(y, m[2] - 1, +m[1], 12); let d = make(m[3] ? +m[3] : now.getFullYear()); if (d.getDate() !== +m[1] || d.getMonth() !== m[2] - 1) return null; if (!m[3] && iso(d) < today()) d = make(now.getFullYear() + 1); return d; });
+  take(/ב?יום (ראשון|שני|שלישי|רביעי|חמישי|שישי)/, (m) => plus((["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי"].indexOf(m[1]) - now.getDay() + 7) % 7 || 7));
+  return { due: due && iso(due), rest: rest.replace(/\s+/g, " ").trim() };
+}
+const chipsOf = (rows) => rows.slice(0, 8).map((t) => [nameOf(t), "open", t]);
+function answer(text) {
+  const found = findCompanies(text), first = found[0], say = (t, chips) => ({ text: t, chips });
+  if (/^(תבטל|בטל|ביטול)/.test(text)) { undo(); return say("ניסיתי לבטל את הפעולה האחרונה. מה שקרה מופיע בתחתית המסך."); }
+  if (/תזכיר|תזכורת|משימה/.test(text)) {
+    const { due, rest } = readDate(text), what = rest.replace(/^(?:בבקשה\s+)?(?:תזכיר(?:י)?(?: לי)?|תזכורת|(?:תוסיף|הוסף|להוסיף)?\s*משימה)[:\s]*/, "").trim();
+    if (!what) return say("מה להזכיר? למשל: תזכיר לי לבדוק את צים בעוד שבועיים.");
+    const final = addTask(what, first, due || iso(plus(7)));
+    return say(`רשמתי: "${what}", ל-${short(final)}.${due ? "" : " לא כתבת מתי, אז בחרתי בעוד שבוע."}`, [["לבטל", "undo", ""]]);
+  }
+  const note = text.match(/הערה[^:]*:\s*(.+)/s);
+  if (note) {
+    const target = findCompanies(text.slice(0, text.indexOf(":") + 1))[0];
+    if (!target) return say("לאיזו חברה? למשל: הערה לצים: לבדוק את החוב.");
+    addNote(target, note[1].trim()); return say(`שמרתי הערה אצל ${nameOf(target)}.`, [...chipsOf([target]), ["לבטל", "undo", ""]]);
+  }
+  if (/(?:^|\s)(?:תעביר|העבר|להעביר|תסמן|סמן|תפסול|לפסול|פסול)/.test(text)) {
+    const stage = /פסול|נפסל/.test(text) ? "out" : /מעקב/.test(text) ? "watch" : /בדיקה/.test(text) ? "check" : /חדש/.test(text) ? "new" : null;
+    if (!first || !stage) return say("איזו חברה, ולאיזה שלב? למשל: תעביר את צים למעקב.");
+    setStage(found, stage); return say(`${found.map(nameOf).join(", ")}: השלב עכשיו "${STAGES[stage][0]}".`, [["לבטל", "undo", ""]]);
+  }
+  if (/השוו|תשווה|להשוות|השווה/.test(text)) {
+    const two = found.filter(company).slice(0, 3);
+    if (two.length < 2) return say("אילו חברות להשוות? למשל: תשווה את צים ויורוסיז.");
+    view.compare = two; view.page = "compare"; view.open = null; return say(`הנה ${two.map(nameOf).join(" מול ")}.`);
+  }
+  if (/לקנות|למכור|כדאי להשקיע|המלצה/.test(text)) {
+    if (!first || !company(first)) return say("אני לא יכול להמליץ מה לקנות או למכור. אני יכול להראות מה עוד צריך לברר על חברה. על איזו?");
+    const left = company(first).ask.filter((q) => !card(first).answers?.[q]);
+    return say(`אני לא יכול להמליץ לקנות או למכור. ${left.length ? `זה מה שעוד לא ביררת על ${nameOf(first)}:\n` + left.map((q) => "• " + q).join("\n") : `ענית על כל השאלות על ${nameOf(first)}. ההחלטה שלך.`}`, chipsOf([first]));
+  }
+  if (/השקעתי|מניות שלי|הרווחתי|הפסדתי/.test(text)) {
+    const p = portfolio(), plain = (x) => "$" + Math.round(Math.abs(x)).toLocaleString("en");
+    return p.rows.length ? say(`השקעת ${plain(p.invested)} ${p.rows.length === 1 ? "בחברה אחת" : `ב-${p.rows.length} חברות`}.${p.value ? ` לפי המחיר האחרון יש ${p.gain >= 0 ? "רווח" : "הפסד"} של ${plain(p.gain)} על הנייר${p.missing ? ", בלי החברות שעוד אין להן מחיר" : ""}.` : " המחיר יגיע בסריקה הבאה."}`, [["המניות שלי", "page", "shares"]]) : say("עוד לא רשמת מניות.", [["לרשום מניות", "page", "shares"]]);
+  }
+  if (/השתנה|מה חדש/.test(text)) {
+    const c = feed.changes || {}, list = (rows) => rows.map((r) => r.name).join(", ");
+    if (!c.date) return say("עוד אין השוואה. היא תופיע אחרי הסריקה הבאה.");
+    return say([c.added.length ? `נכנסו: ${c.added.map(nameOf).join(", ")}.` : "", c.dearer.length ? `כבר לא נראות זולות: ${list(c.dearer)}.` : "", c.unchecked.length ? `לא נבדקו הפעם: ${list(c.unchecked)}.` : ""].filter(Boolean).join("\n") || "אין שינוי ברשימה.", chipsOf(c.added.filter(company)));
+  }
+  if (/מעט סיכון|פחות סיכון|סיכון נמוך|פחות מסוכנ|בטוחות/.test(text)) {
+    const rows = feed.companies.filter((c) => c.tone !== "bad" && !c.stop && c.risk !== "many").sort((a, b) => a.signs - b.signs);
+    return say(rows.length ? "אלה עם הכי מעט סימני סיכון. זה לא אומר שהן בטוחות, רק שהכלי מצא פחות." : "אין כרגע חברות כאלה.", chipsOf(rows.map((c) => c.ticker)));
+  }
+  if (first) { const c = company(first); return say(c ? `${c.name}: ${c.about}. מחיר ${c.price} מתוך 100. ${RISKS[c.risk]}.${c.stop ? " 🛑 יש אזהרה חזקה על המספרים." : ""}\n${c.line}` : `${nameOf(first)} כבר לא ברשימת הזולות.`, chipsOf(found)); }
+  if (/היום|לעשות|לבדוק|משימות/.test(text)) {
+    const due = dueTasks(), checking = everyone().filter((c) => stageOf(c.ticker) === "check").map((c) => c.ticker);
+    return say(due.length ? "להיום:\n" + due.map(([, t]) => "• " + t.text).join("\n") : checking.length ? "אין משימות להיום. אפשר להמשיך לברר על אלה:" : "אין משימות להיום. אפשר להתחיל לבדוק אחת מאלה:", chipsOf(checking.length ? checking : feed.companies.filter((c) => stageOf(c.ticker) === "new").map((c) => c.ticker).slice(0, 3)));
+  }
+  return say("לא הבנתי. אני מבין בקשות כמו:\n• תזכיר לי לבדוק את צים בעוד שבועיים\n• הערה ליורוסיז: לברר למה הדוח איחר\n• תעביר את ויפשופ למעקב\n• תשווה את צים ויורוסיז");
+}
+function ask(text) { text = text.trim(); if (!text) return; log.push({ me: true, text }); log.push(answer(text)); if (log.length > 60) log.splice(0, 2); delete drafts["chat-text"]; render(); document.getElementById("chat-text")?.focus(); }
+
+// === MODULE: start ===
+const SCREENS = { today: todayScreen, companies: companiesScreen, tasks: tasksScreen, compare: compareScreen, shares: sharesScreen, settings: settingsScreen };
+function setStage(tickers, stage) {
+  change(`${tickers.map(nameOf).join(", ")}: ${STAGES[stage][0]}`, (d) => { for (const t of tickers) { touch(d, t).stage = stage; const c = company(t); if (c) d.cards[t].seen = { ...(d.cards[t].seen || {}), [feed.date]: { price: c.price, signs: c.signs } }; } });
+}
+function addNote(t, text) { change("ההערה נשמרה.", (d) => { const c = touch(d, t); (c.notes ||= {})[newId()] = { at: new Date().toISOString(), text }; }); }
+const value = (id) => document.getElementById(id)?.value.trim() || "";
+const ACTIONS = {
+  page(id) { view.page = id; view.open = null; render(); scrollTo(0, 0); },
+  open(id) { view.open = id; view.chat = false; render(); document.getElementById("close")?.focus(); },
+  close() { view.open = null; render(); },
+  chat() { view.chat = !view.chat; render(); if (view.chat) document.getElementById("chat-text").focus(); },
+  ask, undo,
+  star(id) { change("", (d) => { const c = touch(d, id); c.star = !c.star; }); },
+  begin(id) { setStage([id], "check"); ACTIONS.open(id); },
+  board() { settings.board = !settings.board; local.set("settings", settings); render(); },
+  note(id) { const text = value("note-" + id); if (!text) return toast("ההערה ריקה."); delete drafts["note-" + id]; addNote(id, text); },
+  "drop-note"(id, el) { change("ההערה נמחקה.", (d) => { delete d.cards[id].notes[el.dataset.note]; }); },
+  task(id) { const k = id || "all", text = value("task-" + k); if (!text) return toast("צריך לכתוב מה לעשות."); const ticker = id || value("task-company"), due = value("due-" + k); for (const x of ["task-" + k, "due-" + k, "task-company"]) delete drafts[x]; addTask(text, ticker, due); },
+  later(id) { change("נדחה בשבוע.", (d) => { d.tasks[id].due = iso(workDay(plus(7))); }); },
+  "drop-task"(id) { change("המשימה נמחקה.", (d) => { delete d.tasks[id]; }); },
+  "to-compare"(id) { view.compare = [...view.compare.filter((t) => t !== id && company(t)), id].slice(-3); view.page = "compare"; view.open = null; render(); },
+  trade() {
+    const kind = value("tr-kind"), picked = value("tr-ticker"), ticker = picked === "*" ? value("tr-other").toUpperCase() : picked, shares = Number(value("tr-shares")), price = Number(value("tr-price")), date = value("tr-date");
+    if (!/^[A-Z0-9][A-Z0-9.\-]{0,9}$/.test(ticker)) return toast("צריך סימול באנגלית, כמו AAPL.");
+    if (!(shares > 0) || !(price > 0)) return toast("צריך למלא כמה מניות ובאיזה מחיר.");
+    if (!date || date > today()) return toast("התאריך חסר, או שעוד לא הגיע.");
+    const id = newId(), row = { ticker, kind, shares, price, date };
+    if (kind === "sell" && portfolio({ ...db.trades, [id]: row }).short) return toast("רשום אצלך פחות מניות ממה שמכרת. כדאי לבדוק את המספר.");
+    for (const k of ["tr-kind", "tr-date", "tr-shares", "tr-price", "tr-other"]) delete drafts[k];
+    change("נרשם.", (d) => { d.trades[id] = row; touch(d, ticker); });
+  },
+  "drop-trade"(id) { const rest = { ...db.trades }; delete rest[id]; if (portfolio(rest).short) return toast("יש מכירה שנשענת על הקנייה הזו. צריך למחוק קודם את המכירה."); change("נמחק.", (d) => { delete d.trades[id]; }); },
+  csv, backup() { download(`גיבוי-מעקב-${today()}.json`, JSON.stringify(db, null, 1), "application/json"); },
+  restore() { document.getElementById("restore").click(); },
+  async refresh() { try { await load(); render(); toast("הנתונים עודכנו."); } catch (error) { toast(error.message); } },
+  disconnect() {
+    if (saveState !== "saved" && !confirm("יש שינויים שעוד לא נשמרו, והם יימחקו. להתנתק בכל זאת?")) return;
+    clearTimeout(saveTimer); local.set("link", null); local.set("waiting", null); location.reload();
+  },
+  demo() { startDemo(); }, "leave-demo"() { location.reload(); },
+  async connect() {
+    const [owner, repo] = value("w-repo").replace(/^https:\/\/github\.com\//, "").replace(/\/+$/, "").split("/"), token = value("w-token");
+    if (!owner || !repo || !token) { view.error = "צריך למלא את שני השדות."; return welcome(owner && repo ? `${owner}/${repo}` : ""); }
+    link = { owner, repo, token }; base = EMPTY(); db = EMPTY(); app.innerHTML = '<p class="loading">מתחבר…</p>';
+    try { await load(); if (saveState === "failed") throw new Trouble(403, saveError); local.set("link", link); view.error = ""; render(); }
+    catch (error) { clearTimeout(saveTimer); local.set("waiting", null); link = null; feed = null; saveState = "saved"; view.error = error.message; welcome(`${owner}/${repo}`); }
+  },
+};
+const CHANGES = {
+  stage(id, el) { setStage([id], el.value); },
+  answer(id, el) { const text = el.value.trim(), q = el.dataset.q; if (text === (card(id).answers?.[q] || "")) return; change("נשמר.", (d) => { const c = touch(d, id); c.answers ||= {}; if (text) c.answers[q] = text; else delete c.answers[q]; }); },
+  done(id, el) { change(el.checked ? "כל הכבוד, בוצע." : "", (d) => { d.tasks[id].done = el.checked ? today() : null; }); },
+  compare(id, el) { const rows = view.compare.filter(company); if (el.value) rows[+id] = el.value; else rows.splice(+id, 1); view.compare = rows.filter(Boolean); render(); },
+  "trade-company"(id, el) { view.trade = el.value; render(); },
+  setting(id, el) { settings[id] = el.value; local.set("settings", settings); applySettings(); render(); },
+  async restore(id, el) {
+    try { const x = JSON.parse(await el.files[0].text()); if (![x.cards, x.tasks, x.trades].every(isMap)) throw 0; if (confirm("הגיבוי יחליף את כל מה שרשום עכשיו. להמשיך?")) change("שוחזר מהגיבוי.", () => { db = clean(x); }); }
+    catch { toast("זה לא קובץ גיבוי של המערכת."); }
+  },
+};
+document.addEventListener("click", (e) => { const el = e.target.closest("[data-act]"); if (el) { e.preventDefault(); ACTIONS[el.dataset.act](el.dataset.id, el); return; }
+  const box = e.target.closest("[data-card]"); if (box) ACTIONS.open(box.dataset.card); });
+document.addEventListener("change", (e) => { const el = e.target; if (el.dataset.change) CHANGES[el.dataset.change](el.dataset.id, el); else if (el.dataset.filter) { view[el.dataset.filter] = el.type === "checkbox" ? el.checked : el.value; render(); } });
+document.addEventListener("input", (e) => { if ("draft" in e.target.dataset) drafts[e.target.id] = e.target.value; if (e.target.id === "search") { view.search = e.target.value; render(); } });
+document.addEventListener("submit", (e) => { e.preventDefault(); ask(value("chat-text")); });
+document.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (e.key === "Escape" && feed) { if (view.chat) view.chat = false; else view.open = null; render(); }
+  else if (e.key === "Enter" && e.target.id?.startsWith("task-") && e.target.tagName === "INPUT") ACTIONS.task(e.target.id === "task-all" ? "" : e.target.id.slice(5));
+  else if (!typing && feed && e.key === "/") { e.preventDefault(); view.page = "companies"; view.open = null; render(); document.getElementById("search").focus(); }
+  else if (!typing && feed && (e.ctrlKey || e.metaKey) && e.code === "KeyZ") { e.preventDefault(); undo(); }
+});
+let dragged = null;
+document.addEventListener("dragstart", (e) => { dragged = e.target.closest?.("[data-card]")?.dataset.card || null; });
+document.addEventListener("dragover", (e) => { const col = e.target.closest?.("[data-drop]"); document.querySelectorAll(".over").forEach((x) => x !== col && x.classList.remove("over")); if (col && dragged) { e.preventDefault(); col.classList.add("over"); } });
+document.addEventListener("drop", (e) => { const col = e.target.closest?.("[data-drop]"); if (col && dragged) { e.preventDefault(); if (stageOf(dragged) !== col.dataset.drop) setStage([dragged], col.dataset.drop); else render(); } dragged = null; });
+document.addEventListener("dragend", () => document.querySelectorAll(".over").forEach((x) => x.classList.remove("over")));
+document.addEventListener("visibilitychange", async () => {
+  if (demo || !link || !feed) return;
+  if (document.hidden) { if (saveState === "waiting") save(); return; }
+  if (Date.now() - loadedAt > 18e5 && !saving) try { await load(); render(); } catch { /* the next visit tries again */ }
+});
+addEventListener("beforeunload", (e) => { if (!demo && ["waiting", "saving"].includes(saveState)) e.preventDefault(); });
+
+function welcome(repo) {
+  const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "";
+  repo ||= owner ? `${owner}/${DEFAULT_REPO}` : "";
+  const create = `https://github.com/settings/personal-access-tokens/new?name=company-tracker&expires_in=90&contents=write${owner ? "&target_name=" + encodeURIComponent(owner) : ""}`;
+  app.innerHTML = `<div class="welcome"><h1>מעקב חברות</h1><p>כדי לראות את הנתונים שלך, מחברים פעם אחת את הדפדפן הזה ל-GitHub. זה לוקח כמה דקות.</p>${view.error ? `<p class="alert stop" role="alert">${esc(view.error)}</p>` : ""}
+    <section class="box"><ol class="steps" style="padding:0;list-style:none"><li><a href="${create}" target="_blank" rel="noopener noreferrer">פותחים את דף יצירת הקוד ב-GitHub</a>. קוד הגישה הוא כמו מפתח שפותח רק את המאגר הזה.</li>
+    <li>תחת <code>Repository access</code> בוחרים <code>Only select repositories</code>, ואז את <code>${esc(repo.split("/")[1] || DEFAULT_REPO)}</code>.</li>
+    <li>תחת <code>Permissions</code> מוודאים שמופיע <code>Contents</code> עם <code>Read and write</code>. אם לא, מוסיפים אותו.</li>
+    <li>לוחצים <code>Generate token</code>, מעתיקים את הקוד ומדביקים כאן. לא שולחים אותו לאף אחד, גם לא בשיחה עם Claude.</li></ol></section>
+    <section class="box stack"><label class="field">המאגר<input id="w-repo" dir="ltr" placeholder="name/${DEFAULT_REPO}" value="${esc(repo)}"></label><label class="field">קוד הגישה<input id="w-token" type="password" dir="ltr" autocomplete="off"></label>
+    <div class="row"><button class="main" data-act="connect">להתחבר</button><button data-act="demo">קודם להציץ בהדגמה</button></div><p class="muted small">הקוד נשמר בדפדפן הזה ונשלח רק ל-GitHub.</p></section></div>`;
+}
+function startDemo() {
+  const make = (ticker, name, about, tone, price, risk, signs, stop) => ({ ticker, name, english: "Example " + ticker, about, country: "לדוגמה", tone, price, years: Math.round(price / 9), risk, signs, stop, line: "חברה בדויה, כדי להראות איך הכרטיס נראה.",
+    good: ["היא מרוויחה כל שנה.", "החובות שלה קטנים."], bad: ["הרווח תלוי במחירים שהיא לא קובעת."], cautions: stop ? ["🛑 אזהרה חזקה: אולי אי אפשר לסמוך על המספרים."] : [],
+    checks: [["האם היא מרוויחה?", "כן, כל שנה.", "good"], ["כמה היא חייבת?", `על כל 100 של רכוש יש ${price - 10} של חובות.`, price > 55 ? "care" : "good"]], why: [], ask: ["מי הלקוחות, והאם הם ממשיכים לקנות?", "מי המתחרים, ובמה היא טובה מהם?"], note: null });
+  demo = true;
+  feed = { date: today(), scanned: 100, changes: { date: today(), added: ["DEMOC"], dearer: [], unchecked: [] }, quotes: { DEMOA: { price: 12, date: today() } }, companies: [make("DEMOA", "מאפיית השכונה", "אופה לחם", "good", 48, "few", 1), make("DEMOB", "ספינות הצפון", "משכירה אוניות", "mixed", 55, "some", 3), make("DEMOC", "נייר וספר", "מייצרת נייר", "new", 62, "many", 5, true), make("DEMOD", "אור בהיר", "מוכרת מנורות", "bad", 40, "many", 7)] };
+  db = clean({ cards: { DEMOB: { stage: "check", name: "ספינות הצפון" } }, tasks: { a: { text: "לבדוק את הדוח החדש", ticker: "DEMOB", due: today(), done: null } }, trades: { b: { ticker: "DEMOA", kind: "buy", shares: 10, price: 10, date: today() } } });
+  render();
+}
+async function start() {
+  applySettings(); matchMedia("(prefers-color-scheme:dark)").addEventListener("change", applySettings);
+  if (!link) return welcome();
+  try { await load(); render(); }
+  catch (error) { if (error.status === 401) { const repo = `${link.owner}/${link.repo}`; link = null; local.set("link", null); view.error = error.message; return welcome(repo); }
+    app.innerHTML = `<div class="welcome"><p class="alert stop">${esc(error.message)}</p><div class="row"><button class="main" data-act="leave-demo">לנסות שוב</button><button data-act="disconnect">להתנתק</button></div></div>`; }
+}
+start();
