@@ -175,22 +175,21 @@ function toast(text, canUndo) {
 const saveText = () => demo ? "הדגמה: שום דבר לא נשמר" : { saved: "✓ הכול נשמר", saving: "שומר…", waiting: "שומר…", failed: "⚠️ עוד לא נשמר. " + saveError }[saveState];
 function showSave() { const el = document.getElementById("save"); if (el) el.textContent = saveText(); }
 
+const PAGES = { today: "היום", companies: "חברות", small: "חברות קטנות", tasks: "משימות", compare: "השוואה", shares: "המניות שלי", settings: "הגדרות" };
 function render() {
   if (!feed) return;
   const active = document.activeElement, id = active?.id, at = id && "selectionStart" in active ? active.selectionStart : null;
-  const scroll = document.querySelector(".panel")?.scrollTop, columns = [...document.querySelectorAll(".cards")].map((x) => x.scrollTop);
+  const columns = [...document.querySelectorAll(".cards")].map((x) => x.scrollTop);
   const open = [...document.querySelectorAll("details[id][open]")].map((x) => x.id);
   const due = dueTasks().length;
-  const pages = { today: "היום", companies: "חברות", small: "חברות קטנות", tasks: "משימות", compare: "השוואה", shares: "המניות שלי", settings: "הגדרות" };
-  app.innerHTML = `<div class="shell"><nav aria-label="תפריט"><div class="logo">מעקב חברות</div>${Object.entries(pages).map(([k, text]) =>
+  app.innerHTML = `<div class="shell"><nav aria-label="תפריט"><div class="logo">מעקב חברות</div>${Object.entries(PAGES).map(([k, text]) =>
     `<button data-act="page" data-id="${k}"${view.page === k ? ' aria-current="page"' : ""}>${text}${k === "tasks" && due ? `<span class="badge">${due}</span>` : ""}</button>`).join("")}
     <div class="end"><div id="save">${esc(saveText())}</div>סריקה אחרונה: ${feed.date ? short(feed.date) : "אין"}</div></nav>
-    <main>${demo ? '<p class="demo">זו הדגמה עם חברות בדויות. <button class="plain" data-act="leave-demo">לחיבור הנתונים האמיתיים</button></p>' : ""}${SCREENS[view.page]()}</main></div>
-    ${view.open ? panel(view.open) : ""}${view.chat ? chat() : view.open ? "" : '<button class="main helper" data-act="chat">העוזר שלי</button>'}`;
+    <main>${demo ? '<p class="demo">זו הדגמה עם חברות בדויות. <button class="plain" data-act="leave-demo">לחיבור הנתונים האמיתיים</button></p>' : ""}${view.open ? companyPage(view.open) : SCREENS[view.page]()}</main></div>
+    ${view.chat ? chat() : '<button class="main helper" data-act="chat">העוזר שלי</button>'}`;
   for (const el of app.querySelectorAll("[data-draft]")) if (drafts[el.id] != null) el.value = drafts[el.id];
   for (const x of open) document.getElementById(x)?.setAttribute("open", "");
   document.querySelectorAll(".cards").forEach((x, i) => (x.scrollTop = columns[i] || 0));
-  const p = document.querySelector(".panel"); if (p && scroll) p.scrollTop = scroll;
   const next = id && document.getElementById(id);
   if (next) { next.focus({ preventScroll: true }); if (at != null) try { next.setSelectionRange(at, at); } catch { /* not a text box */ } }
   const lines = document.querySelector(".log"); if (lines) lines.scrollTop = lines.scrollHeight;
@@ -198,10 +197,12 @@ function render() {
 
 // === MODULE: today ===
 const TODAY_ROWS = 3, TODAY_COMPANIES = 5; // more than this is one click away, so that the screen stays short
+/** Companies to suggest as a start: not small, not checked yet, and without many signs of risk. */
+const startable = () => feed.companies.filter((x) => !isSmall(x) && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop);
 function todayScreen() {
   const now = new Date(), hour = now.getHours(), due = dueTasks(), c = feed.changes || {};
   const big = feed.companies.filter((x) => !isSmall(x)), small = feed.companies.length - big.length;
-  const fresh = big.filter((x) => stageOf(x.ticker) === "new" && x.tone !== "bad" && !x.stop);
+  const fresh = startable();
   const checking = everyone().filter((x) => stageOf(x.ticker) === "check"), added = (c.added || []).map(company).filter(Boolean);
   const more = (count, page, text) => count > TODAY_ROWS ? `<button class="plain more" data-act="page" data-id="${page}">${text} (${count})</button>` : "";
   const names = (rows) => rows.map((r) => esc(nameOf(r.ticker) === r.ticker ? r.name : nameOf(r.ticker))).join(", ");
@@ -215,7 +216,7 @@ function todayScreen() {
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
     <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span><br><span class="muted small">${esc(x.about)} · מחיר ${x.price} מתוך 100</span></span>
-      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button></li>`).join("")}</ul>` : '<p class="muted">עברת על כל הבינוניות והגדולות.</p>'}
+      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה בלי הרבה סימני סיכון. אפשר לבחור מהרשימות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
     ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}</div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
     <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
@@ -248,15 +249,15 @@ const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(
   <span class="muted small">${esc(c.about)}${isSmall(c) && worth(c) ? " · " + worth(c) : ""}</span>${c.price != null ? `${meter(c.price)}<span class="small num">מחיר ${c.price} מתוך 100</span>` : ""}
   <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}</span></article>`;
 
-// === MODULE: panel ===
-function panel(t) {
+// === MODULE: company page ===
+function companyPage(t) {
   const c = company(t), mine = card(t), notes = Object.entries(mine.notes || {}).sort((a, b) => b[1].at.localeCompare(a[1].at));
   const tasks = openTasks().filter(([, x]) => x.ticker === t), seen = Object.entries(mine.seen || {}).sort().slice(-8);
   const dots = (rows, color) => `<ul class="dots" style="--c:var(${color})">${rows.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   const own = portfolio().rows.find((r) => r.ticker === t);
   const questions = [...(c?.ask || []), ...Object.keys(mine.answers || {}).filter((q) => !(c?.ask || []).includes(q))];
-  return `<div class="veil" data-act="close"></div><aside class="panel stack" role="dialog" aria-modal="true" aria-label="${esc(nameOf(t))}">
-    <div class="row"><h1><bdi>${esc(nameOf(t))}</bdi></h1>${star(t)}<button id="close" class="push" data-act="close">סגירה</button></div>
+  return `<article class="company stack"><div class="back"><button id="close" data-act="close">→ חזרה אל "${PAGES[view.page]}"</button></div>
+    <div class="row"><h1><bdi>${esc(nameOf(t))}</bdi></h1>${star(t)}</div>
     <p class="muted">${c ? `${esc(c.about)} · ${esc(c.country)} · <bdi>${esc(c.english)}</bdi> · <bdi>${esc(t)}</bdi>${worth(c) ? " · " + worth(c) : ""}` : "החברה כבר לא ברשימת הזולות. ההערות שלך נשמרו."}</p>
     <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>` : ""}</div>
     ${c ? `${c.cautions.map((w) => `<p class="alert${w.includes("🛑") ? " stop" : ""}">${esc(w)}</p>`).join("")}
@@ -269,7 +270,7 @@ function panel(t) {
     <section class="box stack"><h2>תזכורות על החברה</h2>${tasks.length ? `<ul class="list">${tasks.map(taskRow).join("")}</ul>` : ""}${taskForm(t)}</section>
     ${own ? `<section class="box"><h2>המניות שלי בחברה</h2><p>יש לך ${number(own.shares)} מניות, שקנית במחיר ממוצע של ${dollars(own.average)} למניה.</p></section>` : ""}
     ${c ? `<details class="box" id="d-checks"><summary>כל מה שהכלי בדק</summary><div class="scroll"><table><tbody>${c.checks.map(([q, a, v]) => `<tr><th>${esc(q)}</th><td>${esc(a)}</td><td>${verdict(v)}</td></tr>`).join("")}</tbody></table></div>${c.why.length ? `<h3>למה אולי היא זולה</h3>${dots(c.why, "--info")}` : ""}</details>
-    ${c.note ? `<details class="box" id="d-news"><summary>חדשות, מנהלים ומתחרים</summary><div class="stack"><p><b>מה קרה:</b> ${esc(c.note.news)}</p><p><b>מי מנהל:</b> ${esc(c.note.people)}</p><p><b>מול מי היא מתחרה:</b> ${esc(c.note.rivals)}</p><p class="muted small">נבדק ב-${short(c.note.date)}, לפי תקצירים מהאינטרנט. לא מתעדכן לבד.</p></div></details>` : ""}` : ""}</aside>`;
+    ${c.note ? `<details class="box" id="d-news"><summary>חדשות, מנהלים ומתחרים</summary><div class="stack"><p><b>מה קרה:</b> ${esc(c.note.news)}</p><p><b>מי מנהל:</b> ${esc(c.note.people)}</p><p><b>מול מי היא מתחרה:</b> ${esc(c.note.rivals)}</p><p class="muted small">נבדק ב-${short(c.note.date)}, לפי תקצירים מהאינטרנט. לא מתעדכן לבד.</p></div></details>` : ""}` : ""}</article>`;
 }
 const verdict = (v) => ({ good: '<span class="tag r-few">טוב</span>', care: '<span class="tag r-some">לשים לב</span>', info: '<span class="tag">לידיעה</span>' })[v];
 
@@ -443,7 +444,7 @@ function answer(text) {
   if (first) { const c = company(first); return say(c ? `${c.name}: ${c.about}. מחיר ${c.price} מתוך 100. ${RISKS[c.risk]}.${c.stop ? " 🛑 יש אזהרה חזקה על המספרים." : ""}\n${c.line}` : `${nameOf(first)} כבר לא ברשימת הזולות.`, chipsOf(found)); }
   if (/היום|לעשות|לבדוק|משימות/.test(text)) {
     const due = dueTasks(), checking = everyone().filter((c) => stageOf(c.ticker) === "check").map((c) => c.ticker);
-    return say(due.length ? "להיום:\n" + due.map(([, t]) => "• " + t.text).join("\n") : checking.length ? "אין משימות להיום. אפשר להמשיך לברר על אלה:" : "אין משימות להיום. אפשר להתחיל לבדוק אחת מאלה:", chipsOf(checking.length ? checking : feed.companies.filter((c) => stageOf(c.ticker) === "new").map((c) => c.ticker).slice(0, 3)));
+    return say(due.length ? "להיום:\n" + due.map(([, t]) => "• " + t.text).join("\n") : checking.length ? "אין משימות להיום. אפשר להמשיך לברר על אלה:" : "אין משימות להיום. אפשר להתחיל לבדוק אחת מאלה:", chipsOf(checking.length ? checking : startable().map((c) => c.ticker).slice(0, 3)));
   }
   return say("לא הבנתי. אני מבין בקשות כמו:\n• תזכיר לי לבדוק את צים בעוד שבועיים\n• הערה ליורוסיז: לברר למה הדוח איחר\n• תעביר את ויפשופ למעקב\n• תשווה את צים ויורוסיז");
 }
@@ -456,10 +457,20 @@ function setStage(tickers, stage) {
 }
 function addNote(t, text) { change("ההערה נשמרה.", (d) => { const c = touch(d, t); (c.notes ||= {})[newId()] = { at: new Date().toISOString(), text }; }); }
 const value = (id) => document.getElementById(id)?.value.trim() || "";
+let place = null; // where the list stood before a company was opened
+function leaveCompany() {
+  if (!view.open) return;
+  view.open = null; render();
+  if (place) { document.querySelectorAll(".cards").forEach((x, i) => (x.scrollTop = place.columns[i] || 0)); scrollTo(0, place.y); }
+}
+addEventListener("popstate", leaveCompany);
 const ACTIONS = {
   page(id) { view.page = id; view.open = null; render(); scrollTo(0, 0); },
-  open(id) { view.open = id; view.chat = false; render(); document.getElementById("close")?.focus(); },
-  close() { view.open = null; render(); },
+  open(id) {
+    if (!view.open) { place = { y: scrollY, columns: [...document.querySelectorAll(".cards")].map((x) => x.scrollTop) }; history.pushState({ company: true }, ""); }
+    view.open = id; view.chat = false; render(); document.getElementById("close")?.focus({ preventScroll: true }); scrollTo(0, 0);
+  },
+  close() { if (history.state?.company) history.back(); else leaveCompany(); },
   chat() { view.chat = !view.chat; render(); if (view.chat) document.getElementById("chat-text").focus(); },
   ask, undo,
   star(id) { change("", (d) => { const c = touch(d, id); c.star = !c.star; }); },
@@ -517,7 +528,7 @@ document.addEventListener("input", (e) => { if ("draft" in e.target.dataset) dra
 document.addEventListener("submit", (e) => { e.preventDefault(); ask(value("chat-text")); });
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-  if (e.key === "Escape" && feed) { if (view.chat) view.chat = false; else view.open = null; render(); }
+  if (e.key === "Escape" && feed) { if (view.chat) { view.chat = false; render(); } else if (view.open) ACTIONS.close(); }
   else if (e.key === "Enter" && e.target.id?.startsWith("task-") && e.target.tagName === "INPUT") ACTIONS.task(e.target.id === "task-all" ? "" : e.target.id.slice(5));
   else if (!typing && feed && e.key === "/") { e.preventDefault(); if (view.page !== "small") view.page = "companies"; view.open = null; render(); document.getElementById("search").focus(); }
   else if (!typing && feed && (e.ctrlKey || e.metaKey) && e.code === "KeyZ") { e.preventDefault(); undo(); }

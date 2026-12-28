@@ -54,9 +54,7 @@ main{padding:22px clamp(14px,2.6vw,38px) 100px;min-width:0}
 .empty{padding:1.4em;text-align:center;color:var(--muted)}
 table{border-collapse:collapse;width:100%}th,td{padding:.6em .7em;text-align:start;border-bottom:1px solid var(--line);vertical-align:top}th{font-weight:600;color:var(--muted);font-size:.92em}
 .scroll{overflow-x:auto}td .tag{margin:0}.up{color:var(--ok)}.down{color:var(--bad)}
-.veil{position:fixed;inset:0;background:#0b1d1f66;z-index:20}
-.panel{position:fixed;inset-block:0;inset-inline-end:0;width:min(46em,100vw);background:var(--bg);z-index:21;overflow:auto;box-shadow:0 0 40px #0004;padding:20px;animation:in .18s ease-out}
-@keyframes in{from{transform:translateX(-30px);opacity:0}}
+.company{max-width:46em;margin:0 auto}.back{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0;margin-top:-8px}.back button{color:var(--brand);font-weight:600}
 .alert{border-radius:var(--radius);padding:.75em 1em;background:var(--warn-bg);color:var(--warn)}.alert.stop{background:var(--bad-bg);color:var(--bad)}
 .dots li{padding:.25em 1.3em .25em 0;position:relative}.dots li::before{content:"";position:absolute;inset-inline-start:.2em;top:.95em;width:.45em;height:.45em;border-radius:50%;background:var(--c,var(--brand))}
 .ask{display:grid;gap:.35em;padding:.6em 0;border-bottom:1px solid var(--line)}.ask:last-child{border:0}.ask textarea{min-height:2.6em}
