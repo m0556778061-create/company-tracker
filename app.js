@@ -197,7 +197,7 @@ function render() {
 }
 
 // === MODULE: today ===
-const TODAY_ROWS = 3; // more than this is one click away, so that the screen stays short
+const TODAY_ROWS = 3, TODAY_COMPANIES = 5; // more than this is one click away, so that the screen stays short
 function todayScreen() {
   const now = new Date(), hour = now.getHours(), due = dueTasks(), c = feed.changes || {};
   const big = feed.companies.filter((x) => !isSmall(x)), small = feed.companies.length - big.length;
@@ -214,7 +214,7 @@ function todayScreen() {
     <section class="box"><h2>המשימות להיום</h2>${due.length ? `<ul class="list">${due.slice(0, TODAY_ROWS).map(taskRow).join("")}</ul>${more(due.length, "tasks", "לכל המשימות")}` : '<p class="muted">אין משימות להיום.</p>'}</section>
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
-    <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_ROWS).map((x) => `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${esc(x.about)} · מחיר ${x.price} מתוך 100</span></span>
+    <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span><br><span class="muted small">${esc(x.about)} · מחיר ${x.price} מתוך 100</span></span>
       <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button></li>`).join("")}</ul>` : '<p class="muted">עברת על כל הבינוניות והגדולות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
     ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}</div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
