@@ -83,7 +83,7 @@ async function save() {
       try {
         const reply = await api("contents/data/crm.json", { method: "PUT", body: JSON.stringify({
           message: "Update tracker", content: toBase64(JSON.stringify(sent, null, 1) + "\n"), ...(sha ? { sha } : {}) }) });
-        sha = (await reply.json()).content.sha; base = sent; break;
+        sha = (await reply.json()).content.sha; base = sent; toldFailed = false; break;
       } catch (error) {
         if (![409, 422].includes(error.status) || attempt >= 3) throw error;
         const found = await readDb(); // changed from another computer: join both
@@ -92,10 +92,10 @@ async function save() {
     }
     saveState = same(db, base) ? "saved" : "waiting";
     if (saveState === "saved") local.set("waiting", null); else saveTimer = setTimeout(save, 1500);
-  } catch (error) { saveState = "failed"; saveError = error.message; saveTimer = setTimeout(save, 30000); }
+  } catch (error) { saveState = "failed"; saveError = error.message; if (!toldFailed && feed) { toldFailed = true; toast("השינוי עוד לא נשמר. " + saveError); } saveTimer = setTimeout(save, 30000); }
   finally { saving = false; showSave(); }
 }
-let saveError = "";
+let saveError = "", toldFailed = false;
 /** The only way to change data: remembers the state before it, keeps a local copy at once, and sends after a short pause. */
 function change(text, edit) {
   undoStack.push(copy(db)); if (undoStack.length > 30) undoStack.shift();
@@ -160,7 +160,7 @@ function everyone() {
   const gone = Object.keys(db.cards).filter((t) => !company(t) && (card(t).stage || card(t).star || card(t).notes));
   return [...feed.companies, ...gone.map((t) => {
     const seen = Object.entries(card(t).seen || {}).sort().pop();
-    return { ticker: t, name: nameOf(t), english: "", about: "כבר לא ברשימת הזולות", tone: null, gone: true, price: seen?.[1].price ?? null, risk: null };
+    return { ticker: t, name: nameOf(t), english: "", about: "כבר לא ברשימת הזולות", tone: null, gone: true, price: Number.isFinite(seen?.[1].price) ? seen[1].price : null, risk: null };
   })];
 }
 const meter = (price) => `<div class="meter" role="img" aria-label="המחיר ${price} מתוך שווי 100"><i style="width:${Math.max(4, Math.min(100, price))}%"></i></div>`;
@@ -176,8 +176,18 @@ const saveText = () => demo ? "הדגמה: שום דבר לא נשמר" : { save
 function showSave() { const el = document.getElementById("save"); if (el) el.textContent = saveText(); }
 
 const PAGES = { today: "היום", companies: "חברות", small: "חברות קטנות", tasks: "משימות", compare: "השוואה", shares: "המניות שלי", settings: "הגדרות" };
+let pressed = false, waitingDraw = false, pressTimer;
+/** Between pressing a button and letting go, drawing waits: a new button in its place would not get the click. */
+function release() { clearTimeout(pressTimer); pressed = false; if (waitingDraw) render(); }
+addEventListener("pointerdown", (e) => { if (e.target.closest?.("[data-act]")) { pressed = true; clearTimeout(pressTimer); pressTimer = setTimeout(release, 1000); } }, true);
+for (const name of ["pointerup", "pointercancel"]) addEventListener(name, () => { if (pressed) setTimeout(release); }, true);
+document.addEventListener("click", () => { pressed = false; }, true);
+/** Saves the answer in the box that is being written now, before the box goes away. */
+function saveAnswer() { const el = document.activeElement; if (el?.dataset?.change === "answer") CHANGES.answer(el.dataset.id, el); }
 function render() {
   if (!feed) return;
+  if (pressed) { waitingDraw = true; return; }
+  waitingDraw = false;
   const active = document.activeElement, id = active?.id, at = id && "selectionStart" in active ? active.selectionStart : null;
   const columns = [...document.querySelectorAll(".cards")].map((x) => x.scrollTop);
   const open = [...document.querySelectorAll("details[id][open]")].map((x) => x.id);
@@ -197,8 +207,10 @@ function render() {
 
 // === MODULE: today ===
 const TODAY_ROWS = 3, TODAY_COMPANIES = 5; // more than this is one click away, so that the screen stays short
-/** Companies to suggest as a start: not small, not checked yet, and without many signs of risk. */
-const startable = () => feed.companies.filter((x) => !isSmall(x) && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop);
+const FAILED = ["מצב העסק לא חזק", "תתקשה לשלם את חובותיה", "העסק מצטמצם"]; // said only of a business that did not pass the checks
+/** Companies to suggest as a start, by the rule and the order of first_to_check in checker/page.py, without those already begun. */
+const startable = () => feed.companies.filter((x) => !isSmall(x) && x.cap !== null && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop
+  && !x.bad.some((w) => FAILED.some((part) => w.includes(part)))).sort((a, b) => a.signs - b.signs || a.price - b.price);
 function todayScreen() {
   const now = new Date(), hour = now.getHours(), due = dueTasks(), c = feed.changes || {};
   const big = feed.companies.filter((x) => !isSmall(x)), small = feed.companies.length - big.length;
@@ -216,7 +228,7 @@ function todayScreen() {
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
     <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span><br><span class="muted small">${esc(x.about)} · מחיר ${x.price} מתוך 100</span></span>
-      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה בלי הרבה סימני סיכון. אפשר לבחור מהרשימות.</p>'}
+      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה שעברה את הסינון. אפשר לבחור מהרשימות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
     ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}</div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
     <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
@@ -299,6 +311,9 @@ const EXPLAIN = [
   ["החליפה את רואה החשבון", "", "לפעמים זו החלפה רגילה, ולפעמים סימן למחלוקת. צריך לברר למה.", ""],
   ["איחרה בהגשת", "", "איחור יכול להעיד על קושי לסגור את המספרים. צריך לברר למה.", ""],
   ["תפסיק להיסחר", "", "אם המניה תפסיק להיסחר בבורסה, יהיה קשה למכור אותה.", ""],
+  ["פשיטת רגל", "", "זו אזהרה חמורה. בהליך כזה בעלי המניות עלולים להפסיד את כל הכסף.", ""],
+  ["טעויות בדוחות קודמים", "", "זו אזהרה חמורה. גם המספרים שמופיעים כאן אולי לא נכונים.", ""],
+  ["לא הצליח לקרוא את הדוח", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
   ["החברה מסין", "", "לפעמים קונים חברה בחו\"ל שיש לה רק חוזה עם העסק בסין, ולא את העסק עצמו.", ""],
   ["בעבר שילמו עליה פחות", "ביחס לרווח, המניה יקרה עכשיו יותר מבעבר.", "", "האם היא זולה לעומת העבר שלה?"],
   ["המכירות ברבעון האחרון ירדו", "", "רבעון הוא 3 חודשים. משווים לאותו רבעון בשנה שעברה.", QUARTER],
@@ -309,9 +324,10 @@ function findings(rows, c, color) {
   return `<ul class="dots" style="--c:var(${color})">${rows.map((x) => {
     const [, clear, means, check] = EXPLAIN.find(([part]) => x.includes(part)) || [], found = check && !used.has(check) && c.checks.find(([q]) => q === check);
     if (found) used.add(check);
+    const fell = clear?.startsWith("היא השקיעה") && c.checks.some(([q, a]) => q === GROWS && a.includes("המכירות ירדו"));
     const date = clear && x.match(/ \(\d+\.\d+\.\d{4}\)(?=\.?$)/)?.[0], known = means === DEAL_MEANS && c.note && !used.has("note");
     if (known) used.add("note");
-    return `<li>${esc(date ? clear.replace(/\.$/, date + ".") : clear || x)}${means || found ? `<span class="means">${esc(means || "")}${found ? ` <b>המספרים:</b> ${esc(found[1].replace("קנתה הרבה, וזה", "השקיעה הרבה, וזה"))}` : ""}${known ? ` <b>מה ידוע, נכון ל-${short(c.note.date)}:</b> ${esc(c.note.news)}` : ""}</span>` : ""}</li>`;
+    return `<li>${esc(fell ? "היא השקיעה הרבה בציוד ובמבנים, ובינתיים המכירות ירדו." : date ? clear.replace(/\.$/, date + ".") : clear || x)}${means || found ? `<span class="means">${esc(means || "")}${found ? ` <b>המספרים:</b> ${esc(found[1].replace("קנתה הרבה, וזה", "השקיעה הרבה, וזה"))}` : ""}${known ? ` <b>מה ידוע, נכון ל-${short(c.note.date)}:</b> ${esc(c.note.news)}` : ""}</span>` : ""}</li>`;
   }).join("")}</ul>`;
 }
 function companyPage(t) {
@@ -326,7 +342,7 @@ function companyPage(t) {
     <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>` : ""}</div>
     ${c ? `${c.cautions.map((w) => `<p class="alert${w.includes("🛑") ? " stop" : ""}">${esc(w)}</p>`).join("")}
     <section class="box"><h2>המחיר: ${c.price} מתוך 100</h2>${meter(c.price)}<p style="margin-top:.5em">על כל 100 שהחברה שווה לפי החישוב, משלמים ${c.price}. אם הרווח יישאר כמו בשנה רגילה, יעברו ${c.years} שנים עד שהוא יגיע למחיר ששולם.</p>
-    ${seen.length > 1 ? `<p class="muted small num">איך זה זז: ${seen.map(([d, x]) => `${day(d).getDate()}.${day(d).getMonth() + 1}: ${x.price}`).join(" · ")}</p>` : ""}<p style="margin-top:.5em"><b>בקצרה:</b> ${esc(c.line)}${/מכירה/.test(c.line) && c.bad.some((x) => /לקנייה או למיזוג|מיזוג או מכירה/.test(x)) ? ' <span class="means">הכוונה למכירה של החברה כולה, ולא להמלצה לקנות או למכור מניות.</span>' : ""}</p></section>
+    ${seen.length > 1 ? `<p class="muted small num">איך זה זז: ${seen.map(([d, x]) => `${day(d).getDate()}.${day(d).getMonth() + 1}: ${esc(x.price)}`).join(" · ")}</p>` : ""}<p style="margin-top:.5em"><b>בקצרה:</b> ${esc(c.line)}${/מכירה/.test(c.line) && c.bad.some((x) => /לקנייה או למיזוג|מיזוג או מכירה/.test(x)) ? ' <span class="means">הכוונה למכירה של החברה כולה, ולא להמלצה לקנות או למכור מניות.</span>' : ""}</p></section>
     <div class="two"><section class="box"><h2>מה טוב בה</h2>${findings(c.good, c, "--ok")}</section><section class="box"><h2>מה הסיכונים</h2>${findings(c.bad, c, "--bad")}</section></div>` : ""}
     ${questions.length ? `<section class="box"><h2>מה לברר לפני שמחליטים</h2><p class="muted small">כותבים תשובה קצרה, והיא נשמרת לבד.</p>${questions.map((q, i) => `<div class="ask"><label for="q${i}">${mine.answers?.[q] ? "✓ " : ""}${esc(q)}</label><textarea id="q${i}" rows="1" data-change="answer" data-id="${esc(t)}" data-q="${esc(q)}" placeholder="מה מצאתי">${esc(mine.answers?.[q] || "")}</textarea></div>`).join("")}</section>` : ""}
     <section class="box stack"><h2>ההערות שלי</h2><textarea id="note-${esc(t)}" data-draft aria-label="הערה חדשה" placeholder="למשל: פסלתי כי יש לה יותר מדי חובות"></textarea><div><button class="main" data-act="note" data-id="${esc(t)}">לשמור הערה</button></div>
@@ -524,6 +540,7 @@ const value = (id) => document.getElementById(id)?.value.trim() || "";
 let place = null; // where the list stood before a company was opened
 function leaveCompany() {
   if (!view.open) return;
+  saveAnswer();
   view.open = null; render();
   if (place) { document.querySelectorAll(".cards").forEach((x, i) => (x.scrollTop = place.columns[i] || 0)); scrollTo(0, place.y); }
 }
@@ -573,6 +590,11 @@ const ACTIONS = {
     catch (error) { clearTimeout(saveTimer); local.set("waiting", null); link = null; feed = null; saveState = "saved"; view.error = error.message; welcome(`${owner}/${repo}`); }
   },
 };
+const isDate = (x) => typeof x === "string" && /^\d{4}-\d\d-\d\d/.test(x);
+const isBackup = (x) => [x.cards, x.tasks, x.trades].every(isMap)
+  && Object.values(x.cards).every((c) => isMap(c) && [c.notes, c.answers, c.seen].every((m) => m == null || isMap(m)) && Object.values(c.notes || {}).every((n) => isMap(n) && isDate(n.at)) && Object.entries(c.seen || {}).every(([d, v]) => isDate(d) && isMap(v)))
+  && Object.values(x.tasks).every((t) => isMap(t) && typeof t.text === "string" && (t.due == null || isDate(t.due)))
+  && Object.values(x.trades).every((t) => isMap(t) && typeof t.ticker === "string" && ["buy", "sell"].includes(t.kind) && t.shares > 0 && t.price > 0 && isDate(t.date));
 const CHANGES = {
   stage(id, el) { setStage([id], el.value); },
   answer(id, el) { const text = el.value.trim(), q = el.dataset.q; if (text === (card(id).answers?.[q] || "")) return; change("נשמר.", (d) => { const c = touch(d, id); c.answers ||= {}; if (text) c.answers[q] = text; else delete c.answers[q]; }); },
@@ -580,8 +602,8 @@ const CHANGES = {
   compare(id, el) { const rows = view.compare.filter(company); if (el.value) rows[+id] = el.value; else rows.splice(+id, 1); view.compare = rows.filter(Boolean); render(); },
   "trade-company"(id, el) { view.trade = el.value; render(); },
   setting(id, el) { settings[id] = el.value; local.set("settings", settings); applySettings(); render(); },
-  async restore(id, el) {
-    try { const x = JSON.parse(await el.files[0].text()); if (![x.cards, x.tasks, x.trades].every(isMap)) throw 0; if (confirm("הגיבוי יחליף את כל מה שרשום עכשיו. להמשיך?")) change("שוחזר מהגיבוי.", () => { db = clean(x); }); }
+  async restore(id, el) { // a file with a broken row would stop the screens from opening
+    try { const x = JSON.parse(await el.files[0].text()); if (!isBackup(x)) throw 0; if (confirm("הגיבוי יחליף את כל מה שרשום עכשיו. להמשיך?")) change("שוחזר מהגיבוי.", () => { db = clean(x); }); }
     catch { toast("זה לא קובץ גיבוי של המערכת."); }
   },
 };
@@ -604,7 +626,7 @@ document.addEventListener("drop", (e) => { const col = e.target.closest?.("[data
 document.addEventListener("dragend", () => document.querySelectorAll(".over").forEach((x) => x.classList.remove("over")));
 document.addEventListener("visibilitychange", async () => {
   if (demo || !link || !feed) return;
-  if (document.hidden) { if (saveState === "waiting") save(); return; }
+  if (document.hidden) { saveAnswer(); if (saveState === "waiting") save(); return; }
   if (Date.now() - loadedAt > 18e5 && !saving) try { await load(); render(); } catch { /* the next visit tries again */ }
 });
 addEventListener("beforeunload", (e) => { if (!demo && ["waiting", "saving"].includes(saveState)) e.preventDefault(); });
