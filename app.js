@@ -7,7 +7,7 @@ const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
   set(key, value) { try { value == null ? localStorage.removeItem("crm-" + key) : localStorage.setItem("crm-" + key, JSON.stringify(value)); return true; } catch { return false; } },
 };
-const settings = { theme: "auto", style: "balanced", size: "normal", board: true, ...(local.get("settings") || {}) };
+const settings = { theme: "auto", style: "balanced", size: "normal", board: true, calendar: "hebrew", ...(local.get("settings") || {}) };
 let link = local.get("link"); // {owner, repo, token}
 let demo = false, db = EMPTY(), base = EMPTY(), sha = null, feed = null, saveState = "saved", saveTimer = null, saving = false, loadedAt = 0;
 const undoStack = [];
@@ -120,6 +120,18 @@ const today = () => iso(new Date());
 const plus = (days, from = new Date()) => { const d = new Date(from); d.setDate(d.getDate() + days); return d; };
 const short = (text) => { const d = day(text); return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`; };
 const hebrewDate = (d) => { try { return new Intl.DateTimeFormat("he-u-ca-hebrew", { day: "numeric", month: "long", year: "numeric" }).format(d); } catch { return ""; } };
+const hebrewPart = (d, options) => { try { return new Intl.DateTimeFormat("he-u-ca-hebrew-nu-latn", options).format(d); } catch { return ""; } };
+const hebrewDay = (d) => { try { return Number(new Intl.DateTimeFormat("en-u-ca-hebrew", { day: "numeric" }).format(d)); } catch { return 0; } };
+/** 1 to 30 in Hebrew letters. */
+const letters = (n) => n === 15 ? "ט״ו" : n === 16 ? "ט״ז" : ((x) => x.length > 1 ? x.slice(0, -1) + "״" + x.slice(-1) : x + "׳")(["", "י", "כ", "ל"][Math.floor(n / 10)] + ["", "א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט"][n % 10]);
+/** Every day of the month that holds d, in the Hebrew or in the general calendar. */
+function monthDays(d, hebrew) {
+  let first = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+  if (hebrew && hebrewDay(first)) first = plus(1 - hebrewDay(first), first); else first.setDate(1);
+  const out = [first];
+  for (let x = plus(1, first); hebrew ? hebrewDay(x) !== 1 : x.getDate() !== 1; x = plus(1, x)) out.push(x);
+  return out;
+}
 /** Shabbat and the festivals on which no work is done, in Israel. */
 function restDay(d) {
   if (d.getDay() === 6) return true;
@@ -139,7 +151,7 @@ const STAGES = { new: ["חדשה", "--new"], check: ["בבדיקה", "--check"],
 const TONES = { good: "🟢 יציבה יחסית", mixed: "🟡 צריך לברר", new: "⚪ לא נבדקה לעומק", bad: "🔴 סיכון גבוה" };
 const RISKS = { few: "מעט סימני סיכון", some: "כמה סימני סיכון", many: "הרבה סימני סיכון" };
 const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const view = { page: "today", open: null, search: "", tone: "", risk: "", country: "", size: "", star: false, hidden: false, sort: "tone", compare: [], chat: false, error: "" };
+const view = { page: "today", open: null, search: "", tone: "", risk: "", country: "", size: "", star: false, hidden: false, day: "", group: "", sort: "tone", compare: [], chat: false, error: "" };
 const drafts = {}; // text being written, so that drawing the page again does not lose it
 const log = [];
 const app = document.getElementById("app");
@@ -192,7 +204,7 @@ function toast(text, canUndo) {
 const saveText = () => demo ? "הדגמה: שום דבר לא נשמר" : { saved: "✓ הכול נשמר", saving: "שומר…", waiting: "שומר…", failed: "⚠️ עוד לא נשמר. " + saveError }[saveState];
 function showSave() { const el = document.getElementById("save"); if (el) el.textContent = saveText(); }
 
-const PAGES = { today: "היום", companies: "חברות", small: "חברות קטנות", tasks: "משימות", compare: "השוואה", shares: "המניות שלי", settings: "הגדרות" };
+const PAGES = { today: "היום", companies: "חברות", small: "חברות קטנות", changes: "מה השתנה", later: "תוצאות", tasks: "משימות", compare: "השוואה", shares: "המניות שלי", settings: "הגדרות" };
 let pressed = false, waitingDraw = false, pressTimer;
 /** Between pressing a button and letting go, drawing waits: a new button in its place would not get the click. */
 function release() { clearTimeout(pressTimer); pressed = false; if (waitingDraw) render(); }
@@ -247,7 +259,8 @@ function todayScreen() {
     <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span>${backTag(x)}<br><span class="muted small">${esc(x.about)} · ${esc(x.country)} · מחיר ${x.price} מתוך 100</span></span>
       <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button><button class="plain" data-act="hide" data-id="${esc(x.ticker)}" aria-label="לא מעניין אותי: ${esc(x.name)}">לא מעניין אותי</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה שעברה את הסינון. אפשר לבחור מהרשימות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
-    ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}</div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
+    ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}<button class="plain more" data-act="page" data-id="changes">לכל השינויים, לפי ימים</button></div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
+    <div><button class="plain" data-act="page" data-id="changes">מה נכנס ומה ירד, לפי ימים</button></div>
     <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
 }
 
@@ -281,6 +294,70 @@ function companiesScreen(small) {
 const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(c.ticker)}"><div class="top">${openButton(c.ticker)}${star(c.ticker)}</div>
   <span class="muted small">${esc(c.about)}${c.country ? " · " + esc(c.country) : ""}${isSmall(c) && worth(c) ? " · " + worth(c) : ""}</span>${c.price != null ? `${meter(c.price)}<span class="small num">מחיר ${c.price} מתוך 100</span>` : ""}
   <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}${backTag(c)}</span></article>`;
+
+// === MODULE: changes ===
+const SCANS = { foreign: "ישראל וחברות זרות", domestic: 'ארה"ב', taiwan: "טאיוואן", brazil: "ברזיל" };
+/** A calendar with what each day added and took off, and the full list of the chosen day. Two scans of one day stand together. */
+function changesScreen() {
+  const wanted = (r) => (!view.country || r.country === view.country) && !(r.country && db.off?.[r.country] && !followed(r.ticker)) && !(company(r.ticker) && isHidden(company(r.ticker)));
+  const size = (r) => { const cap = r.cap ?? company(r.ticker)?.cap; return cap == null ? "–" : cap < SMALL_CAP ? "קטנה" : cap < LARGE_CAP ? "בינונית" : "גדולה"; };
+  const name = (r) => company(r.ticker) || db.cards[r.ticker] ? openButton(r.ticker) : `<bdi>${esc(r.name)}</bdi>`;
+  const days = [...new Set((feed.log || []).map((s) => s.date))];
+  const where = [...new Set((feed.log || []).flatMap((s) => [...s.added, ...s.dearer, ...s.unchecked].map((r) => r.country).filter(Boolean)))].sort((a, b) => a.localeCompare(b, "he"));
+  const block = (title, color, rows, head, cells) => rows.length ? `<h3><span class="tag ${color}">${title} (${rows.length})</span></h3><div class="scroll"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${cells(r).map((x) => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : "";
+  const of = (d) => { const scans = (feed.log || []).filter((s) => s.date === d); return [scans, (key) => scans.flatMap((s) => s[key]).filter(wanted)]; };
+  const dayBox = (d) => {
+    const [scans, all] = of(d);
+    if (!scans.length) return `<section class="box"><h2>${hebrewDate(day(d))} · ${short(d)}</h2><p class="muted">${d > today() ? "היום הזה עוד לא הגיע." : restDay(day(d)) ? "שבת או יום טוב." : "אין סריקה שמורה מהיום הזה."}</p></section>`;
+    const added = all("added"), left = all("dearer"), missed = all("unchecked"), first = scans.filter((s) => s.first).map((s) => SCANS[s.scan]);
+    const sums = [added.length ? `${added.length} נכנסו` : "", left.length ? `${left.length} ירדו` : "", missed.length ? `${missed.length} לא נבדקו` : ""].filter(Boolean).join(" · ") || "אין שינוי";
+    return `<section class="box"><h2>${hebrewDate(day(d))} · ${short(d)}${d === today() ? " (היום)" : ""} <span class="muted small">${sums}</span></h2><div class="stack">
+      ${scans.some((s) => s.scan) ? `<p class="muted small">מה נסרק: ${[...new Set(scans.map((s) => SCANS[s.scan]).filter(Boolean))].map(esc).join(", ")}.${first.length ? ` ${esc(first.join(", "))}: סריקה ראשונה, ולכן אין עוד למה להשוות.` : ""}</p>` : ""}
+      ${block("נכנסו לרשימה", "r-few", added, ["חברה", "מדינה", "גודל", "מחיר מתוך 100"], (r) => [name(r), esc(r.country || company(r.ticker)?.country || "–"), size(r), `<span class="num">${r.price ?? "–"}</span>`])}
+      ${block("ירדו מהרשימה", "r-some", left, ["חברה", "מדינה", "המחיר לפני ועכשיו", "למה"], (r) => [name(r), esc(r.country || "–"), r.price == null ? "–" : `<span class="num">היה ${r.before}, עכשיו ${r.price}</span>`, esc(r.why || "כבר לא נראית זולה")])}
+      ${block("לא הצלחנו לבדוק", "", missed, ["חברה", "מדינה", "למה"], (r) => [name(r), esc(r.country || "–"), esc(r.why || "לא ידוע")])}</div></section>`;
+  };
+  const hebrew = settings.calendar === "hebrew", chosen = view.day || days[0] || today(), month = monthDays(day(chosen), hebrew), middle = month[Math.floor(month.length / 2)];
+  const cell = (d) => {
+    const key = iso(d), [scans, all] = of(key), up = all("added").length, down = all("dearer").length;
+    return `<button class="day${restDay(d) ? " rest" : ""}${scans.length ? " has" : ""}" data-act="day" data-id="${key}"${key === chosen ? ' aria-current="date"' : ""} aria-label="${hebrewDate(d)}, ${short(key)}. ${scans.length ? `${up} נכנסו, ${down} ירדו` : "אין סריקה"}">
+      <span class="dates"><b>${hebrew ? letters(hebrewDay(d)) : d.getDate()}</b><span class="muted">${hebrew ? `${d.getDate()}.${d.getMonth() + 1}` : letters(hebrewDay(d))}</span></span>
+      ${scans.length ? `<span class="counts">${up ? `<span class="up">▲ ${up}</span>` : ""}${down ? `<span class="down">▼ ${down}</span>` : ""}${up || down ? "" : '<span class="muted">=</span>'}</span>` : ""}</button>`;
+  };
+  const title = hebrew ? `${hebrewPart(middle, { month: "long" })} ${hebrewPart(middle, { year: "numeric" })}` : new Intl.DateTimeFormat("he", { month: "long", year: "numeric" }).format(middle);
+  const other = hebrew ? [month[0], month[month.length - 1]].map((d) => new Intl.DateTimeFormat("he", { month: "long" }).format(d)) : [month[0], month[month.length - 1]].map((d) => hebrewPart(d, { month: "long" }));
+  const calendar = `<section class="box"><div class="row" style="margin-bottom:10px"><button data-act="day" data-id="${iso(plus(-1, month[0]))}" aria-label="לחודש הקודם">→</button><h2 aria-live="polite">${title} <span class="muted small">${[...new Set(other)].join(" - ")}</span></h2><button data-act="day" data-id="${iso(plus(1, month[month.length - 1]))}" aria-label="לחודש הבא">←</button>
+    <button class="push" data-act="calendar">${hebrew ? "לוח לועזי" : "לוח עברי"}</button></div>
+    <div class="month">${["א׳", "ב׳", "ג׳", "ד׳", "ה׳", "ו׳", "שבת"].map((x) => `<span class="muted small">${x}</span>`).join("")}${"<span></span>".repeat(month[0].getDay())}${month.map(cell).join("")}</div>
+    <p class="muted small" style="margin-top:10px"><span class="up">▲</span> נכנסו לרשימה · <span class="down">▼</span> ירדו ממנה · = נסרק בלי שינוי</p></section>`;
+  return `<div class="head"><div class="title"><h1>מה השתנה</h1><p class="muted small">אילו חברות נכנסו לרשימת הזולות, אילו ירדו ממנה, ולמה. לפי ימים.</p></div>
+    <select id="f-country" data-filter="country" aria-label="מדינה">${option("", "כל המדינות", view.country)}${[...new Set([...where, ...(view.country ? [view.country] : [])])].map((k) => option(k, k, view.country)).join("")}</select></div>
+    <div class="stack">${calendar}${dayBox(chosen)}</div>`;
+}
+
+// === MODULE: later ===
+const GROUPS = { israel: "ישראל", us: 'ארה"ב', world: "שאר העולם", taiwan: "טאיוואן", brazil: "ברזיל" };
+const HORIZONS = { 91: "אחרי 3 חודשים", 182: "אחרי חצי שנה", 365: "אחרי שנה" };
+const LEARN = 20; // fewer results than this say more about luck than about the rule
+const part = (x) => x == null ? "–" : `<bdi class="${x >= 0 ? "up" : "down"}">${x > 0 ? "+" : ""}${Math.round(x * 100)}%</bdi>`;
+/** What happened to each company after it was marked as cheap, against the exchange it belongs to, and what can be learnt from it. */
+function laterScreen() {
+  const all = (feed.followed || []).filter((e) => !view.group || e.group === view.group), gap = (r) => r.stock - r.index;
+  const middle = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const line = (title, rows) => { const done = rows.filter(Boolean); return `<tr><th>${title}</th><td class="num">${done.length}</td>${done.length ? `<td class="num">${done.filter((r) => gap(r) > 0).length} מתוך ${done.length}</td><td>${part(middle(done.map(gap)))}</td><td>${done.length < LEARN ? '<span class="muted">עוד מוקדם לדעת</span>' : done.filter((r) => gap(r) > 0).length / done.length >= .6 ? "בינתיים זה עוזר" : done.filter((r) => gap(r) > 0).length / done.length <= .4 ? "בינתיים זה לא עוזר" : "בינתיים אין הבדל ברור"}</td>` : '<td>–</td><td>–</td><td class="muted">עוד אין תוצאות</td>'}</tr>`; };
+  const newest = (e) => e.results[365] || e.results[182] || e.results[91], count = all.filter((e) => newest(e)).length;
+  const kinds = [["מעט סימני סיכון", (e) => e.risk === "few"], ["כמה סימני סיכון", (e) => e.risk === "some"], ["הרבה סימני סיכון", (e) => e.risk === "many"], ["חברות קטנות", (e) => e.small === true], ["בינוניות וגדולות", (e) => e.small === false],
+    ...Object.entries(GROUPS).filter(([k]) => !view.group && all.some((e) => e.group === k)).map(([k, t]) => [t, (e) => e.group === k])];
+  const head = `<thead><tr><th></th><th>כמה נמדדו</th><th>עלו יותר מהבורסה</th><th>הפער הרגיל</th><th>מה זה אומר</th></tr></thead>`;
+  const rows = all.filter((e) => e.latest || newest(e)).sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name, "he")), waiting = all.length - rows.length;
+  return `<div class="head"><div class="title"><h1>תוצאות</h1><p class="muted small">לכל חברה שסומנה כזולה: האם היא עלתה מאז יותר מהבורסה שלה, או פחות. כך לומדים אם הסימון עוזר.</p></div>
+    <select id="f-group" data-filter="group" aria-label="מדינה">${option("", "כל המדינות", view.group)}${Object.entries(GROUPS).map(([k, t]) => option(k, t, view.group)).join("")}</select></div>
+    <div class="stack"><section class="box scroll"><h2>האם הסימון הצליח</h2><table>${head}<tbody>${Object.entries(HORIZONS).map(([h, t]) => line(t, all.map((e) => e.results[h]))).join("")}</tbody></table>
+      <p class="muted small" style="margin-top:8px">במעקב ${all.length} חברות.${count ? "" : " התוצאה הראשונה של כל חברה תופיע 3 חודשים אחרי שסומנה."}</p></section>
+    <section class="box scroll"><h2>מה לומדים מזה</h2><p class="muted small">לכל חברה נלקחת התוצאה האחרונה שלה. צריך לפחות ${LEARN} תוצאות בשורה כדי להתחיל להסיק משהו, וגם אז זה יכול להיות מקרי.</p><table>${head}<tbody>${kinds.map(([t, f]) => line(t, all.filter(f).map(newest))).join("")}</tbody></table></section>
+    <section class="box scroll"><h2>כל חברה</h2>${rows.length ? `<table><thead><tr><th>חברה</th><th>סומנה ב-</th><th>בינתיים</th><th>הבורסה שלה</th>${Object.values(HORIZONS).map((t) => `<th>${t}, לעומת הבורסה</th>`).join("")}</tr></thead><tbody>${rows.map((e) => `<tr><td>${company(e.ticker) || db.cards[e.ticker] ? openButton(e.ticker) : `<bdi>${esc(e.name)}</bdi>`}</td><td class="num">${short(e.start)}</td><td>${part(e.latest?.stock)}${e.since && e.since !== e.start ? `<br><span class="muted small">נמדד מ-${short(e.since)}</span>` : ""}</td><td>${part(e.latest?.index)}</td>${Object.keys(HORIZONS).map((h) => `<td>${e.results[h] ? part(gap(e.results[h])) : "–"}</td>`).join("")}</tr>`).join("")}</tbody></table>` : '<p class="empty">המספרים הראשונים יופיעו אחרי הסריקה הבאה.</p>'}
+      ${waiting && rows.length ? `<p class="muted small">עוד ${waiting} חברות מחכות לסריקה הבאה.</p>` : ""}<p class="muted small" style="margin-top:8px">"בינתיים" נמדד לפי השווי של כל החברה בבורסה, בדולרים. דיבידנדים לא נספרים.</p></section></div>`;
+}
 
 // === MODULE: company page ===
 const EARNS = "האם היא מרוויחה?", OWES = "כמה היא חייבת?", INTEREST = "האם הרווח מספיק לריבית?", QUARTER = "מה קרה ב-3 החודשים האחרונים שדווחו?", PAYS = "האם היא מחלקת כסף לבעלי המניות?",
@@ -336,7 +413,13 @@ const EXPLAIN = [
   ["טעויות בדוחות קודמים", "", "זו אזהרה חמורה. גם המספרים שמופיעים כאן אולי לא נכונים.", ""],
   ["לא הצליח לקרוא את הדוח", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
   ["רשומה מחוץ לטאיוואן", "", "למשל, חברה שרשומה באיי קיימן והמפעלים שלה בסין. אז חלים עליה חוקים של כמה מדינות.", ""],
-  ["הדוח השנתי כתוב בפורטוגזית", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
+  ["הליך של הסדר חובות", "", "זו אזהרה חמורה. צריך לברר אם מדובר בחברה עצמה, כי בהליך כזה בעלי המניות עלולים להפסיד את כל הכסף.", ""],
+  ["לא אישר את הדוח במלואו", "", "זו אזהרה חמורה. רואה החשבון מצא בעיה, או שלא הצליח לבדוק חלק מהמספרים.", ""],
+  ["הגבילה את המסחר במניה", "", "זו אזהרה חמורה. יהיה קשה יותר למכור את המניה, וצריך לברר למה הוגבלה.", ""],
+  ["השליטה בחברה התחלפה", "", "בעלים חדשים עלולים לשנות את העסק. צריך לברר מי הם.", ""],
+  ["עיקר העסק של החברה השתנה", "", "החישוב מבוסס על השנים הקודמות, ולכן הוא פחות אמין כאן.", ""],
+  ["קנסה את החברה על הפרת כללי הדיווח", "", "לפעמים זה איחור קטן, ולפעמים סימן שמסתירים משהו. צריך לברר מה קרה.", ""],
+  ["שעבדו את רוב המניות", "", "אם הם לא יחזירו את ההלוואה, המלווה עלול למכור הרבה מניות בבת אחת, והמחיר יירד.", ""],
   ["הדוח השנתי כתוב בסינית", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
   ["החברה מסין", "", "לפעמים קונים חברה בחו\"ל שיש לה רק חוזה עם העסק בסין, ולא את העסק עצמו.", ""],
   ["בעבר שילמו עליה פחות", "ביחס לרווח, המניה יקרה עכשיו יותר מבעבר.", "", "האם היא זולה לעומת העבר שלה?"],
@@ -557,7 +640,7 @@ function answer(text) {
 function ask(text) { text = text.trim(); if (!text) return; log.push({ me: true, text }); log.push(answer(text)); if (log.length > 60) log.splice(0, 2); delete drafts["chat-text"]; render(); document.getElementById("chat-text")?.focus(); }
 
 // === MODULE: start ===
-const SCREENS = { today: todayScreen, companies: () => companiesScreen(false), small: () => companiesScreen(true), tasks: tasksScreen, compare: compareScreen, shares: sharesScreen, settings: settingsScreen };
+const SCREENS = { today: todayScreen, companies: () => companiesScreen(false), small: () => companiesScreen(true), changes: changesScreen, later: laterScreen, tasks: tasksScreen, compare: compareScreen, shares: sharesScreen, settings: settingsScreen };
 function setStage(tickers, stage) {
   change(`${tickers.map(nameOf).join(", ")}: ${STAGES[stage][0]}`, (d) => { for (const t of tickers) { touch(d, t).stage = stage; delete d.cards[t].hide; const c = company(t); if (c) d.cards[t].seen = { ...(d.cards[t].seen || {}), [feed.date]: { price: c.price, signs: c.signs } }; } });
 }
@@ -584,6 +667,8 @@ const ACTIONS = {
   begin(id) { setStage([id], "check"); ACTIONS.open(id); },
   hide(id) { const c = company(id); if (!c) return; change(`${c.name}: הוסרה מהרשימה.`, (d) => { touch(d, id).hide = { at: today(), price: c.price, signs: c.signs, stop: !!c.stop }; }); },
   unhide(id) { change(`${nameOf(id)}: חזרה לרשימה.`, (d) => { delete d.cards[id].hide; }); },
+  day(id) { view.day = id; render(); },
+  calendar() { settings.calendar = settings.calendar === "hebrew" ? "general" : "hebrew"; local.set("settings", settings); render(); },
   board() { settings.board = !settings.board; local.set("settings", settings); render(); },
   note(id) { const text = value("note-" + id); if (!text) return toast("ההערה ריקה."); delete drafts["note-" + id]; addNote(id, text); },
   "drop-note"(id, el) { change("ההערה נמחקה.", (d) => { delete d.cards[id].notes[el.dataset.note]; }); },
