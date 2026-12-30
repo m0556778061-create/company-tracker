@@ -85,3 +85,4 @@ code{background:var(--soft);padding:.05em .4em;border-radius:5px;direction:ltr;u
 @media(max-width:560px){.month{gap:3px}.day{min-height:3.9em;padding:3px 2px}.day .dates{flex-direction:column;align-items:center;line-height:1.15;font-size:.8em}.day .counts{font-size:.78em}}
 button[aria-pressed=true]:not(.star){background:var(--tint);border-color:var(--brand);color:var(--brand);font-weight:650}
 .names{display:flex;flex-wrap:wrap;gap:.35em 1.2em}
+.how{margin:0 0 .6em;padding-inline-start:1.4em}.how li{padding:.15em 0}

@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.6";
+const VERSION = "1.7";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -342,8 +342,8 @@ function changesScreen() {
     const sums = [added.length ? `${added.length} נכנסו` : "", left.length ? `${left.length} ירדו` : "", missed.length ? `${missed.length} לא נבדקו` : ""].filter(Boolean).join(" · ") || "אין שינוי";
     return `${list ? `<details class="box" id="d-day-${d}"${i ? "" : " open"}><summary>${heading(d)} <span class="muted small">· ${sums}</span></summary>` : `<section class="box"><h2>${heading(d)}</h2><p class="muted small" style="margin-bottom:8px">${sums}</p>`}<div class="stack">
       ${scans.some((s) => s.scan) ? `<p class="muted small">מה נסרק: ${[...new Set(scans.map((s) => SCANS[s.scan]).filter(Boolean))].map(esc).join(", ")}.${first.length ? ` ${esc(first.join(", "))}: סריקה ראשונה, ולכן אין עוד למה להשוות.` : ""}</p>` : ""}
-      ${block("נכנסו לרשימה", "r-few", added, ["חברה", "מדינה", "גודל", "מחיר מתוך 100"], (r) => [name(r), esc(r.country || company(r.ticker)?.country || "–"), size(r), `<span class="num">${r.price ?? "–"}</span>`])}
-      ${block("ירדו מהרשימה", "r-some", left, ["חברה", "מדינה", "המחיר לפני ועכשיו", "למה"], (r) => [name(r), esc(r.country || "–"), r.price == null ? "–" : `<span class="num">היה ${r.before}, עכשיו ${r.price}</span>`, esc(r.why || "כבר לא נראית זולה")])}
+      ${block("נכנסו לרשימה", "r-few", added, ["חברה", "מדינה", "גודל", "מחיר מתוך 100", "למה נכנסה"], (r) => [name(r), esc(r.country || company(r.ticker)?.country || "–"), size(r), `<span class="num">${r.price ?? "–"}</span>`, r.why ? esc(r.why) : '<span class="muted">לא נשמר בסריקה הזאת</span>'])}
+      ${block("ירדו מהרשימה", "r-some", left, ["חברה", "מדינה", "המחיר לפני ועכשיו", "למה ירדה"], (r) => [name(r), esc(r.country || "–"), r.price == null ? "–" : `<span class="num">היה ${r.before}, עכשיו ${r.price}</span>`, `${esc(r.why || "המחיר עלה או שההערכה ירדה. הסיבה המדויקת לא נשמרה בסריקה הזאת")}${r.news == null ? "" : `<br><span class="muted small">${r.news ? `<b>בחדשות:</b> ${esc(r.news)}. זה רמז, ולא הוכחה שזו הסיבה.` : "לא נמצאה בכותרות סיבה לעלייה."}</span>`}`])}
       ${block("לא הצלחנו לבדוק", "", missed, ["חברה", "מדינה", "למה"], (r) => [name(r), esc(r.country || "–"), esc(r.why || "לא ידוע")])}</div>${list ? "</details>" : "</section>"}`;
   };
   const hebrew = settings.calendar === "hebrew", chosen = view.day || days[0] || today(), month = monthDays(day(chosen), hebrew), middle = month[Math.floor(month.length / 2)];
@@ -381,12 +381,16 @@ function laterScreen() {
     ...Object.entries(GROUPS).filter(([k]) => !view.group && all.some((e) => e.group === k)).map(([k, t]) => [t, (e) => e.group === k])];
   const head = `<thead><tr><th></th><th>כמה נמדדו</th><th>עלו יותר מהבורסה</th><th>הפער הרגיל</th><th>מה זה אומר</th></tr></thead>`;
   const rows = all.filter((e) => e.latest || newest(e)).sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name, "he")), waiting = all.length - rows.length;
-  return `<div class="head"><div class="title"><h1>תוצאות</h1><p class="muted small">לכל חברה שסומנה כזולה: האם היא עלתה מאז יותר מהבורסה שלה, או פחות. כך לומדים אם הסימון עוזר.</p></div>
+  const tables = !count ? "" : `<section class="box scroll"><h2>האם הסימון הצליח</h2><table>${head}<tbody>${Object.entries(HORIZONS).map(([h, t]) => line(t, all.map((e) => e.results[h]))).join("")}</tbody></table>
+      <p class="muted small" style="margin-top:8px">במעקב ${all.length} חברות.</p></section>
+    <section class="box scroll"><h2>מה לומדים מזה</h2><p class="muted small">לכל חברה נלקחת התוצאה האחרונה שלה. צריך לפחות ${LEARN} תוצאות בשורה כדי להתחיל להסיק משהו, וגם אז זה יכול להיות מקרי.</p><table>${head}<tbody>${kinds.map(([t, f]) => line(t, all.filter(f).map(newest))).join("")}</tbody></table></section>`;
+  const next = all.filter((e) => !newest(e)).map((e) => iso(plus(91, day(e.start)))).filter((d) => d >= today()).sort()[0];
+  return `<div class="head"><div class="title"><h1>תוצאות</h1><p class="muted small">האם החברות שסימנו כזולות באמת הצליחו.</p></div>
     <select id="f-group" data-filter="group" aria-label="מדינה">${option("", "כל המדינות", view.group)}${Object.entries(GROUPS).map(([k, t]) => option(k, t, view.group)).join("")}</select></div>
-    <div class="stack"><p class="alert">${PROOF} המסך הזה יראה אם מעכשיו זה אחרת.</p><section class="box scroll"><h2>האם הסימון הצליח</h2><table>${head}<tbody>${Object.entries(HORIZONS).map(([h, t]) => line(t, all.map((e) => e.results[h]))).join("")}</tbody></table>
-      <p class="muted small" style="margin-top:8px">במעקב ${all.length} חברות.${count ? "" : " התוצאה הראשונה של כל חברה תופיע 3 חודשים אחרי שסומנה."}</p></section>
-    <section class="box scroll"><h2>מה לומדים מזה</h2><p class="muted small">לכל חברה נלקחת התוצאה האחרונה שלה. צריך לפחות ${LEARN} תוצאות בשורה כדי להתחיל להסיק משהו, וגם אז זה יכול להיות מקרי.</p><table>${head}<tbody>${kinds.map(([t, f]) => line(t, all.filter(f).map(newest))).join("")}</tbody></table></section>
-    <section class="box scroll"><h2>כל חברה</h2>${rows.length ? `<table><thead><tr><th>חברה</th><th>סומנה ב-</th><th>בינתיים</th><th>הבורסה שלה</th>${Object.values(HORIZONS).map((t) => `<th>${t}, לעומת הבורסה</th>`).join("")}</tr></thead><tbody>${rows.map((e) => `<tr><td>${company(e.ticker) || db.cards[e.ticker] ? openButton(e.ticker) : `<bdi>${esc(e.name)}</bdi>`}</td><td class="num">${short(e.start)}</td><td>${part(e.latest?.stock)}${e.since && e.since !== e.start ? `<br><span class="muted small">נמדד מ-${short(e.since)}</span>` : ""}</td><td>${part(e.latest?.index)}</td>${Object.keys(HORIZONS).map((h) => `<td>${e.results[h] ? part(gap(e.results[h])) : "–"}</td>`).join("")}</tr>`).join("")}</tbody></table>` : '<p class="empty">המספרים הראשונים יופיעו אחרי הסריקה הבאה.</p>'}
+    <div class="stack"><section class="box"><h2>איך זה עובד</h2><ol class="how"><li>ביום שחברה מסומנת כזולה, המערכת רושמת כמה היא עולה.</li><li>אחרי 3 חודשים, חצי שנה ושנה היא בודקת כמה החברה עלתה, וכמה עלתה כל הבורסה שלה.</li><li>אם החברה עלתה יותר מהבורסה, הסימון הצליח.</li></ol>
+      <p><b>דוגמה:</b> חברה עלתה ב-10%, והבורסה ב-4%. החברה הצליחה יותר ב-6%, ויהיה כתוב <bdi class="up">+6%</bdi>. אם היא עלתה רק ב-1%, יהיה כתוב <bdi class="down">-3%</bdi>.</p>
+      ${next && !count ? `<p style="margin-top:.5em"><b>מתי יהיו תוצאות?</b> הראשונה תהיה ב-${short(next)}, ${hebrewDate(day(next))}. עד אז אפשר לראות למטה מה קורה בינתיים.</p>` : ""}</section><p class="alert">${PROOF} המסך הזה יראה אם מעכשיו זה אחרת.</p>${tables}
+    <section class="box scroll"><h2>מה קרה לכל חברה</h2>${rows.length ? `<table><thead><tr><th>חברה</th><th>סומנה ב-</th><th>החברה, בינתיים</th><th>הבורסה, בינתיים</th>${Object.values(HORIZONS).map((t) => `<th>${t}, לעומת הבורסה</th>`).join("")}</tr></thead><tbody>${rows.map((e) => `<tr><td>${company(e.ticker) || db.cards[e.ticker] ? openButton(e.ticker) : `<bdi>${esc(e.name)}</bdi>`}</td><td class="num">${short(e.start)}</td><td>${part(e.latest?.stock)}${e.since && e.since !== e.start ? `<br><span class="muted small">נמדד מ-${short(e.since)}</span>` : ""}</td><td>${part(e.latest?.index)}</td>${Object.keys(HORIZONS).map((h) => `<td>${e.results[h] ? part(gap(e.results[h])) : "–"}</td>`).join("")}</tr>`).join("")}</tbody></table>` : '<p class="empty">המספרים הראשונים יופיעו אחרי הסריקה הבאה.</p>'}
       ${waiting && rows.length ? `<p class="muted small">עוד ${waiting} חברות מחכות לסריקה הבאה.</p>` : ""}<p class="muted small" style="margin-top:8px">"בינתיים" נמדד לפי השווי של כל החברה בבורסה, בדולרים. דיבידנדים לא נספרים.</p></section></div>`;
 }
 
