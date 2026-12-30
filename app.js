@@ -2,6 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
+const VERSION = "1.3";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -223,7 +224,7 @@ function render() {
   const due = dueTasks().length;
   app.innerHTML = `<div class="shell"><nav aria-label="תפריט"><div class="logo">מעקב חברות</div>${Object.entries(PAGES).map(([k, text]) =>
     `<button data-act="page" data-id="${k}"${view.page === k ? ' aria-current="page"' : ""}>${text}${k === "tasks" && due ? `<span class="badge">${due}</span>` : ""}</button>`).join("")}
-    <div class="end"><div id="save">${esc(saveText())}</div>סריקה אחרונה: ${feed.date ? short(feed.date) : "אין"}</div></nav>
+    <div class="end"><div id="save">${esc(saveText())}</div>סריקה אחרונה: ${feed.date ? short(feed.date) : "אין"}<br>גרסה ${VERSION}</div></nav>
     <main>${demo ? '<p class="demo">זו הדגמה עם חברות בדויות. <button class="plain" data-act="leave-demo">לחיבור הנתונים האמיתיים</button></p>' : ""}${view.open ? companyPage(view.open) : SCREENS[view.page]()}</main></div>
     ${view.chat ? chat() : '<button class="main helper" data-act="chat">העוזר שלי</button>'}`;
   for (const el of app.querySelectorAll("[data-draft]")) if (drafts[el.id] != null) el.value = drafts[el.id];
@@ -240,26 +241,44 @@ const FAILED = ["מצב העסק לא חזק", "תתקשה לשלם את חוב�
 /** Companies to suggest as a start, by the rule and the order of first_to_check in checker/page.py, without those already begun. */
 const startable = () => feed.companies.filter((x) => isShown(x) && !isSmall(x) && x.cap !== null && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop
   && !x.bad.some((w) => FAILED.some((part) => w.includes(part)))).sort((a, b) => a.signs - b.signs || a.price - b.price);
+const UPDATES = 3, FRESH = 7; // lines, and days in which something is still news
+/** The few things worth knowing today, the most important first: [text, action, id]. Nothing is shown when there is nothing. */
+function updates() {
+  const since = iso(plus(-FRESH)), scans = (feed.log || []).filter((s) => s.date >= since), out = [], told = new Set();
+  const add = (weight, id, text, act = "open") => { if (!told.has(id)) { told.add(id); out.push([weight, text, act, id]); } };
+  for (const s of scans) for (const r of s.dearer) if (followed(r.ticker) && !company(r.ticker)) add(0, r.ticker, `<b>${esc(nameOf(r.ticker))}</b> ירדה מרשימת הזולות. ${esc(r.why || "")}`);
+  for (const c of feed.companies) {
+    if (better(c) && !told.has(c.ticker)) add(2, c.ticker, `<b>${esc(c.name)}</b> חזרה לרשימה: עכשיו היא ${better(c) === "פחות סימני סיכון" ? "עם " : ""}${better(c)}.`);
+    if (!followed(c.ticker)) continue;
+    const seen = Object.entries(card(c.ticker).seen || {}).sort(), last = seen.at(-1), before = seen.at(-2);
+    if (!before || last[0] < since) continue;
+    if (last[1].signs > before[1].signs) add(1, c.ticker, `<b>${esc(c.name)}</b>: נוספה אזהרה (${last[1].signs} סימני סיכון, לעומת ${before[1].signs}).`);
+    else if (Math.abs(last[1].price / before[1].price - 1) >= .1) add(1, c.ticker, `<b>${esc(c.name)}</b>: המחיר ${last[1].price > before[1].price ? "עלה" : "ירד"} מ-${before[1].price} ל-${last[1].price} מתוך 100.`);
+  }
+  const good = scans.flatMap((s) => s.added).map((x) => company(x.ticker)).filter((c) => c && isShown(c) && !isSmall(c) && c.cap != null && !c.stop && c.risk !== "many" && stageOf(c.ticker) === "new");
+  for (const c of good) add(3, c.ticker, `<b>${esc(c.name)}</b> (${esc(c.country)}) נכנסה לרשימה, במחיר ${c.price} מתוך 100.`);
+  for (const [h, words] of [[91, "3 חודשים"], [182, "חצי שנה"], [365, "שנה"]]) {
+    const done = (feed.followed || []).filter((e) => { const due = iso(plus(h, day(e.start))); return e.results[h] && due >= since && due <= today(); });
+    if (done.length) add(2, "later" + h, `עברו ${words} מאז שסומנו ${done.length === 1 ? `<b>${esc(done[0].name)}</b>` : `${done.length} חברות`}: ${done.filter((e) => e.results[h].stock > e.results[h].index).length} מתוך ${done.length} עלו יותר מהבורסה.`, "page:later");
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
 function todayScreen() {
-  const now = new Date(), hour = now.getHours(), due = dueTasks(), c = feed.changes || {};
+  const now = new Date(), hour = now.getHours(), due = dueTasks();
   const all = feed.companies.filter(isShown), big = all.filter((x) => !isSmall(x)), small = all.length - big.length;
   const fresh = startable();
-  const checking = everyone().filter((x) => stageOf(x.ticker) === "check" && !isHidden(x)), added = (c.added || []).map(company).filter((x) => x && isShown(x));
+  const checking = everyone().filter((x) => stageOf(x.ticker) === "check" && !isHidden(x));
   const more = (count, page, text) => count > TODAY_ROWS ? `<button class="plain more" data-act="page" data-id="${page}">${text} (${count})</button>` : "";
-  const names = (rows) => rows.map((r) => esc(nameOf(r.ticker) === r.ticker ? r.name : nameOf(r.ticker))).join(", ");
-  const entered = (title, rows) => rows.length ? `<h3>${title} (${rows.length})</h3><p class="names">${rows.map((x) => openButton(x.ticker)).join("")}</p>` : "";
-  const news = entered("נכנסו: בינוניות וגדולות", added.filter((x) => !isSmall(x))) + entered("נכנסו: קטנות", added.filter(isSmall))
-    + (c.dearer?.length ? `<h3>כבר לא נראות זולות (${c.dearer.length})</h3><p>${names(c.dearer)}</p>` : "") + (c.unchecked?.length ? `<h3>לא הצלחנו לבדוק הפעם (${c.unchecked.length})</h3><p>${names(c.unchecked)}</p>` : "");
-  const sums = [added.length ? `${added.length} נכנסו` : "", c.dearer?.length ? `${c.dearer.length} יצאו` : "", c.unchecked?.length ? `${c.unchecked.length} לא נבדקו` : ""].filter(Boolean).join(" · ");
+  const news = updates();
   return `<div class="today"><div class="head"><div><h1>${hour < 5 ? "לילה טוב" : hour < 12 ? "בוקר טוב" : hour < 17 ? "צהריים טובים" : "ערב טוב"}</h1>
     <p class="muted">${esc(new Intl.DateTimeFormat("he", { weekday: "long" }).format(now))}, ${esc(hebrewDate(now))} · ${short(today())}</p></div></div>
+    ${news.length ? `<section class="box"><h2>עדכונים</h2><ul class="list">${news.slice(0, UPDATES).map(([, text, act, id]) => `<li><span class="grow">${text}</span><button class="plain" data-act="${act.split(":")[0]}" data-id="${esc(act.split(":")[1] || id)}">לפרטים</button></li>`).join("")}</ul>${news.length > UPDATES ? `<button class="plain more" data-act="page" data-id="changes">עוד ${news.length - UPDATES}, במסך "מה השתנה"</button>` : ""}</section>` : ""}
     <section class="box"><h2>המשימות להיום</h2>${due.length ? `<ul class="list">${due.slice(0, TODAY_ROWS).map(taskRow).join("")}</ul>${more(due.length, "tasks", "לכל המשימות")}` : '<p class="muted">אין משימות להיום.</p>'}</section>
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
     <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span>${backTag(x)}<br><span class="muted small">${esc(x.about)} · ${esc(x.country)} · מחיר ${x.price} מתוך 100</span></span>
       <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button><button class="plain" data-act="hide" data-id="${esc(x.ticker)}" aria-label="לא מעניין אותי: ${esc(x.name)}">לא מעניין אותי</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה שעברה את הסינון. אפשר לבחור מהרשימות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
-    ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}<button class="plain more" data-act="page" data-id="changes">לכל השינויים, לפי ימים</button></div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
     <div><button class="plain" data-act="page" data-id="changes">מה נכנס ומה ירד, לפי ימים</button></div>
     <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
 }
