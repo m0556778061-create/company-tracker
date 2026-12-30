@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.5";
+const VERSION = "1.6";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -247,6 +247,8 @@ const FAILED = ["מצב העסק לא חזק", "תתקשה לשלם את חוב�
 /** Companies to suggest as a start, by the rule and the order of first_to_check in checker/page.py, without those already begun. */
 const startable = () => feed.companies.filter((x) => isShown(x) && !isSmall(x) && x.cap !== null && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop
   && !x.bad.some((w) => FAILED.some((part) => w.includes(part)))).sort((a, b) => a.signs - b.signs || a.price - b.price);
+/** The honest limit of the whole method, from reports/backtest.md and reports/signals.md. */
+const PROOF = "<b>חשוב לדעת:</b> בבדיקה על שנים קודמות לא הוכח שחברות \"זולות\" מצליחות יותר. לכן זו רשימה לבדיקה בלבד, ולא המלצה לקנות או למכור.";
 const UPDATES = 3, FRESH = 7; // lines, and days in which something is still news
 /** The few things worth knowing today, the most important first: [text, action, id]. Nothing is shown when there is nothing. */
 function updates() {
@@ -287,7 +289,7 @@ function todayScreen() {
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
     </div></div>
     <div><button class="plain" data-act="page" data-id="changes">מה נכנס ומה ירד, לפי ימים</button></div>
-    <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
+    <p class="muted small">${PROOF}</p></div>`;
 }
 
 // === MODULE: companies ===
@@ -381,7 +383,7 @@ function laterScreen() {
   const rows = all.filter((e) => e.latest || newest(e)).sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name, "he")), waiting = all.length - rows.length;
   return `<div class="head"><div class="title"><h1>תוצאות</h1><p class="muted small">לכל חברה שסומנה כזולה: האם היא עלתה מאז יותר מהבורסה שלה, או פחות. כך לומדים אם הסימון עוזר.</p></div>
     <select id="f-group" data-filter="group" aria-label="מדינה">${option("", "כל המדינות", view.group)}${Object.entries(GROUPS).map(([k, t]) => option(k, t, view.group)).join("")}</select></div>
-    <div class="stack"><section class="box scroll"><h2>האם הסימון הצליח</h2><table>${head}<tbody>${Object.entries(HORIZONS).map(([h, t]) => line(t, all.map((e) => e.results[h]))).join("")}</tbody></table>
+    <div class="stack"><p class="alert">${PROOF} המסך הזה יראה אם מעכשיו זה אחרת.</p><section class="box scroll"><h2>האם הסימון הצליח</h2><table>${head}<tbody>${Object.entries(HORIZONS).map(([h, t]) => line(t, all.map((e) => e.results[h]))).join("")}</tbody></table>
       <p class="muted small" style="margin-top:8px">במעקב ${all.length} חברות.${count ? "" : " התוצאה הראשונה של כל חברה תופיע 3 חודשים אחרי שסומנה."}</p></section>
     <section class="box scroll"><h2>מה לומדים מזה</h2><p class="muted small">לכל חברה נלקחת התוצאה האחרונה שלה. צריך לפחות ${LEARN} תוצאות בשורה כדי להתחיל להסיק משהו, וגם אז זה יכול להיות מקרי.</p><table>${head}<tbody>${kinds.map(([t, f]) => line(t, all.filter(f).map(newest))).join("")}</tbody></table></section>
     <section class="box scroll"><h2>כל חברה</h2>${rows.length ? `<table><thead><tr><th>חברה</th><th>סומנה ב-</th><th>בינתיים</th><th>הבורסה שלה</th>${Object.values(HORIZONS).map((t) => `<th>${t}, לעומת הבורסה</th>`).join("")}</tr></thead><tbody>${rows.map((e) => `<tr><td>${company(e.ticker) || db.cards[e.ticker] ? openButton(e.ticker) : `<bdi>${esc(e.name)}</bdi>`}</td><td class="num">${short(e.start)}</td><td>${part(e.latest?.stock)}${e.since && e.since !== e.start ? `<br><span class="muted small">נמדד מ-${short(e.since)}</span>` : ""}</td><td>${part(e.latest?.index)}</td>${Object.keys(HORIZONS).map((h) => `<td>${e.results[h] ? part(gap(e.results[h])) : "–"}</td>`).join("")}</tr>`).join("")}</tbody></table>` : '<p class="empty">המספרים הראשונים יופיעו אחרי הסריקה הבאה.</p>'}
