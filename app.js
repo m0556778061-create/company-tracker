@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.4";
+const VERSION = "1.5";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -250,7 +250,7 @@ const startable = () => feed.companies.filter((x) => isShown(x) && !isSmall(x) &
 const UPDATES = 3, FRESH = 7; // lines, and days in which something is still news
 /** The few things worth knowing today, the most important first: [text, action, id]. Nothing is shown when there is nothing. */
 function updates() {
-  const since = iso(plus(-FRESH)), scans = (feed.log || []).filter((s) => s.date >= since), out = [], told = new Set();
+  const since = iso(plus(-FRESH)), scans = (feed.log || []).filter((s) => s.date >= since), out = [], told = new Set(), fit = new Set(startable().map((c) => c.ticker));
   const add = (weight, id, text, act = "open") => { if (!told.has(id)) { told.add(id); out.push([weight, text, act, id]); } };
   for (const s of scans) for (const r of s.dearer) if (followed(r.ticker) && !company(r.ticker)) add(0, r.ticker, `<b>${esc(nameOf(r.ticker))}</b> ירדה מרשימת הזולות. ${esc(r.why || "")}`);
   for (const c of feed.companies) {
@@ -261,7 +261,7 @@ function updates() {
     if (last[1].signs > before[1].signs) add(1, c.ticker, `<b>${esc(c.name)}</b>: נוספה אזהרה (${last[1].signs} סימני סיכון, לעומת ${before[1].signs}).`);
     else if (Math.abs(last[1].price / before[1].price - 1) >= .1) add(1, c.ticker, `<b>${esc(c.name)}</b>: המחיר ${last[1].price > before[1].price ? "עלה" : "ירד"} מ-${before[1].price} ל-${last[1].price} מתוך 100.`);
   }
-  const good = scans.flatMap((s) => s.added).map((x) => company(x.ticker)).filter((c) => c && isShown(c) && !isSmall(c) && c.cap != null && !c.stop && c.risk !== "many" && stageOf(c.ticker) === "new");
+  const good = scans.flatMap((s) => s.added).map((x) => company(x.ticker)).filter((c) => c && fit.has(c.ticker));
   for (const c of good) add(3, c.ticker, `<b>${esc(c.name)}</b> (${esc(c.country)}) נכנסה לרשימה, במחיר ${c.price} מתוך 100.`);
   for (const [h, words] of [[91, "3 חודשים"], [182, "חצי שנה"], [365, "שנה"]]) {
     const done = (feed.followed || []).filter((e) => { const due = iso(plus(h, day(e.start))); return e.results[h] && due >= since && due <= today(); });
@@ -278,13 +278,14 @@ function todayScreen() {
   const news = updates();
   return `<div class="today"><div class="head"><div><h1>${hour < 5 ? "לילה טוב" : hour < 12 ? "בוקר טוב" : hour < 17 ? "צהריים טובים" : "ערב טוב"}</h1>
     <p class="muted">${esc(new Intl.DateTimeFormat("he", { weekday: "long" }).format(now))}, ${esc(hebrewDate(now))} · ${short(today())}</p></div></div>
-    ${news.length ? `<section class="box"><h2>עדכונים</h2><ul class="list">${news.slice(0, UPDATES).map(([, text, act, id]) => `<li><span class="grow">${text}</span><button class="plain" data-act="${act.split(":")[0]}" data-id="${esc(act.split(":")[1] || id)}">לפרטים</button></li>`).join("")}</ul>${news.length > UPDATES ? `<button class="plain more" data-act="page" data-id="changes">עוד ${news.length - UPDATES}, במסך "מה השתנה"</button>` : ""}</section>` : ""}
+    <div class="spread"><div class="side">${news.length ? `<section class="box"><h2>עדכונים</h2><ul class="list">${news.slice(0, UPDATES).map(([, text, act, id]) => `<li><span class="grow">${text}</span><button class="plain" data-act="${act.split(":")[0]}" data-id="${esc(act.split(":")[1] || id)}">לפרטים</button></li>`).join("")}</ul>${news.length > UPDATES ? `<button class="plain more" data-act="page" data-id="changes">עוד ${news.length - UPDATES}, במסך "מה השתנה"</button>` : ""}</section>` : ""}
     <section class="box"><h2>המשימות להיום</h2>${due.length ? `<ul class="list">${due.slice(0, TODAY_ROWS).map(taskRow).join("")}</ul>${more(due.length, "tasks", "לכל המשימות")}` : '<p class="muted">אין משימות להיום.</p>'}</section>
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
-    <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span>${backTag(x)}<br><span class="muted small">${esc(x.about)} · ${esc(x.country)} · מחיר ${x.price} מתוך 100</span></span>
+    </div><div class="wide"><section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span>${backTag(x)}<br><span class="muted small">${esc(x.about)} · ${esc(x.country)} · מחיר ${x.price} מתוך 100</span></span>
       <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button><button class="plain" data-act="hide" data-id="${esc(x.ticker)}" aria-label="לא מעניין אותי: ${esc(x.name)}">לא מעניין אותי</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה שעברה את הסינון. אפשר לבחור מהרשימות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
+    </div></div>
     <div><button class="plain" data-act="page" data-id="changes">מה נכנס ומה ירד, לפי ימים</button></div>
     <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
 }
