@@ -139,18 +139,35 @@ const STAGES = { new: ["חדשה", "--new"], check: ["בבדיקה", "--check"],
 const TONES = { good: "🟢 יציבה יחסית", mixed: "🟡 צריך לברר", new: "⚪ לא נבדקה לעומק", bad: "🔴 סיכון גבוה" };
 const RISKS = { few: "מעט סימני סיכון", some: "כמה סימני סיכון", many: "הרבה סימני סיכון" };
 const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const view = { page: "today", open: null, search: "", tone: "", risk: "", star: false, sort: "tone", compare: [], chat: false, error: "" };
+const view = { page: "today", open: null, search: "", tone: "", risk: "", country: "", size: "", star: false, hidden: false, sort: "tone", compare: [], chat: false, error: "" };
 const drafts = {}; // text being written, so that drawing the page again does not lose it
 const log = [];
 const app = document.getElementById("app");
 const company = (t) => feed.companies.find((c) => c.ticker === t);
 const SMALL_CAP = 2000; // millions of dollars, the same line as in checker/history.py
+const LARGE_CAP = 10000;
+const SIZES = { medium: "בינוניות", large: "גדולות" };
 /** Data from before the size was added says it only in the warning that every small company gets. */
 const isSmall = (c) => (c.cap != null ? c.cap < SMALL_CAP : (c.cautions || []).some((w) => w.includes("חברה קטנה")));
 const worth = (c) => c.cap == null ? "" : c.cap < 1000 ? `שווי ${c.cap} מיליון דולר` : `שווי ${(c.cap / 1000).toFixed(1)} מיליארד דולר`;
 const card = (t) => db.cards[t] || {};
 const stageOf = (t) => (STAGES[card(t).stage] ? card(t).stage : "new");
 const nameOf = (t) => company(t)?.name || card(t).name || t;
+const HIDE_CHEAPER = 0.8, HIDE_SIGNS = 2; // the same as in checker/page.py
+/** Why a company marked "not for me" is worth another look: "" while nothing got better. */
+function better(c) {
+  const h = card(c.ticker).hide;
+  if (!h) return "";
+  if (c.price <= h.price * HIDE_CHEAPER) return "זולה יותר";
+  if (h.stop && !c.stop) return "בלי האזהרה החזקה";
+  return c.signs <= h.signs - HIDE_SIGNS ? "פחות סימני סיכון" : "";
+}
+const isHidden = (c) => !!card(c.ticker).hide && !c.gone && !better(c);
+const followed = (t) => stageOf(t) !== "new" || !!card(t).star || Object.keys(card(t).notes || {}).length > 0;
+/** Companies to show. A company the owner follows stays, also when its country is turned off. */
+const isShown = (c) => !isHidden(c) && (c.gone || !db.off?.[c.country] || followed(c.ticker));
+const countries = () => [...new Set([...feed.companies.map((c) => c.country), ...Object.keys(db.off || {})])].sort((a, b) => a.localeCompare(b, "he"));
+const backTag = (c) => c.gone || !better(c) ? "" : `<span class="tag r-few">חזרה: ${better(c)}</span>`;
 const touch = (d, t) => (d.cards[t] ||= { name: nameOf(t) });
 const option = (value, text, chosen) => `<option value="${esc(value)}"${value === chosen ? " selected" : ""}>${esc(text)}</option>`;
 const openTasks = () => Object.entries(db.tasks).filter(([, t]) => !t.done).sort((a, b) => (a[1].due || "9").localeCompare(b[1].due || "9"));
@@ -209,13 +226,13 @@ function render() {
 const TODAY_ROWS = 3, TODAY_COMPANIES = 5; // more than this is one click away, so that the screen stays short
 const FAILED = ["מצב העסק לא חזק", "תתקשה לשלם את חובותיה", "העסק מצטמצם"]; // said only of a business that did not pass the checks
 /** Companies to suggest as a start, by the rule and the order of first_to_check in checker/page.py, without those already begun. */
-const startable = () => feed.companies.filter((x) => !isSmall(x) && x.cap !== null && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop
+const startable = () => feed.companies.filter((x) => isShown(x) && !isSmall(x) && x.cap !== null && stageOf(x.ticker) === "new" && x.tone !== "bad" && x.risk !== "many" && !x.stop
   && !x.bad.some((w) => FAILED.some((part) => w.includes(part)))).sort((a, b) => a.signs - b.signs || a.price - b.price);
 function todayScreen() {
   const now = new Date(), hour = now.getHours(), due = dueTasks(), c = feed.changes || {};
-  const big = feed.companies.filter((x) => !isSmall(x)), small = feed.companies.length - big.length;
+  const all = feed.companies.filter(isShown), big = all.filter((x) => !isSmall(x)), small = all.length - big.length;
   const fresh = startable();
-  const checking = everyone().filter((x) => stageOf(x.ticker) === "check"), added = (c.added || []).map(company).filter(Boolean);
+  const checking = everyone().filter((x) => stageOf(x.ticker) === "check" && !isHidden(x)), added = (c.added || []).map(company).filter((x) => x && isShown(x));
   const more = (count, page, text) => count > TODAY_ROWS ? `<button class="plain more" data-act="page" data-id="${page}">${text} (${count})</button>` : "";
   const names = (rows) => rows.map((r) => esc(nameOf(r.ticker) === r.ticker ? r.name : nameOf(r.ticker))).join(", ");
   const entered = (title, rows) => rows.length ? `<h3>${title} (${rows.length})</h3><p class="names">${rows.map((x) => openButton(x.ticker)).join("")}</p>` : "";
@@ -227,8 +244,8 @@ function todayScreen() {
     <section class="box"><h2>המשימות להיום</h2>${due.length ? `<ul class="list">${due.slice(0, TODAY_ROWS).map(taskRow).join("")}</ul>${more(due.length, "tasks", "לכל המשימות")}` : '<p class="muted">אין משימות להיום.</p>'}</section>
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
-    <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span><br><span class="muted small">${esc(x.about)} · מחיר ${x.price} מתוך 100</span></span>
-      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה שעברה את הסינון. אפשר לבחור מהרשימות.</p>'}
+    <section class="box"><h2>אפשר להתחיל לבדוק</h2>${fresh.length ? `<ul class="list">${fresh.slice(0, TODAY_COMPANIES).map((x) => `<li><span class="grow">${openButton(x.ticker)} <span class="tag t-${x.tone}">${TONES[x.tone]}</span>${backTag(x)}<br><span class="muted small">${esc(x.about)} · ${esc(x.country)} · מחיר ${x.price} מתוך 100</span></span>
+      <button data-act="begin" data-id="${esc(x.ticker)}">להתחיל</button><button class="plain" data-act="hide" data-id="${esc(x.ticker)}" aria-label="לא מעניין אותי: ${esc(x.name)}">לא מעניין אותי</button></li>`).join("")}</ul>` : '<p class="muted">אין כרגע חברה חדשה שעברה את הסינון. אפשר לבחור מהרשימות.</p>'}
       <div class="row doors"><button data-act="page" data-id="companies">בינוניות וגדולות <b class="num">${big.length}</b></button><button data-act="page" data-id="small">חברות קטנות <b class="num">${small}</b></button></div></section>
     ${news ? `<details class="box" id="d-changes"><summary>מה השתנה בסריקה של ${short(c.date)} <span class="muted small">${sums}</span></summary><div class="changes">${news}</div></details>` : `<p class="muted small">${c.date ? `אין שינוי ברשימה מאז הסריקה של ${short(c.date)}.` : "מה שהשתנה יופיע אחרי הסריקה הבאה."}</p>`}
     <p class="muted small">זו רשימה לבדיקה, ולא המלצה לקנות או למכור.</p></div>`;
@@ -237,7 +254,8 @@ function todayScreen() {
 // === MODULE: companies ===
 function shown(small) {
   const word = view.search.trim().toLowerCase(), tones = Object.keys(TONES), risks = Object.keys(RISKS);
-  return everyone().filter((c) => isSmall(c) === small && (!word || [c.name, c.english, c.ticker, c.about, c.country].join(" ").toLowerCase().includes(word))
+  return everyone().filter((c) => isSmall(c) === small && (view.hidden ? isHidden(c) : isShown(c)) && (!view.country || c.country === view.country)
+    && (small || !view.size || (c.cap != null && (c.cap >= LARGE_CAP) === (view.size === "large"))) && (!word || [c.name, c.english, c.ticker, c.about, c.country].join(" ").toLowerCase().includes(word))
     && (!view.tone || c.tone === view.tone) && (!view.risk || c.risk === view.risk) && (!view.star || card(c.ticker).star))
     .sort((a, b) => ({ tone: tones.indexOf(a.tone) - tones.indexOf(b.tone), price: 0, risk: risks.indexOf(a.risk) - risks.indexOf(b.risk), name: a.name.localeCompare(b.name, "he") })[view.sort] || (a.price ?? 999) - (b.price ?? 999));
 }
@@ -246,20 +264,23 @@ function companiesScreen(small) {
   const rows = shown(small), others = view.search.trim() ? shown(!small).length : 0;
   return `<div class="head"><div class="title"><h1>${small ? "חברות קטנות" : "חברות"}</h1><p class="muted small">${small ? "חברות ששוות פחות מ-2 מיליארד דולר." : "חברות בינוניות וגדולות. הקטנות נמצאות במסך נפרד."}</p></div><button data-act="board">${settings.board ? "להציג כטבלה" : "להציג כלוח"}</button><button data-act="csv">הורדה לאקסל</button></div>
     <div class="row" style="margin-bottom:16px"><input id="search" type="search" placeholder="חיפוש חברה" aria-label="חיפוש חברה" value="${esc(view.search)}">
+    <select id="f-country" data-filter="country" aria-label="מדינה">${option("", "כל המדינות", view.country)}${[...new Set([...countries().filter((k) => !db.off?.[k]), ...(view.country ? [view.country] : [])])].map((k) => option(k, k, view.country)).join("")}</select>
+    ${small ? "" : `<select id="f-size" data-filter="size" aria-label="גודל">${option("", "כל הגדלים", view.size)}${Object.entries(SIZES).map(([k, t]) => option(k, t, view.size)).join("")}</select>`}
     <select id="f-tone" data-filter="tone" aria-label="צבע">${option("", "כל הצבעים", view.tone)}${Object.entries(TONES).map(([k, t]) => option(k, t, view.tone)).join("")}</select>
     <select id="f-risk" data-filter="risk" aria-label="סימני סיכון">${option("", "כל רמות הסיכון", view.risk)}${Object.entries(RISKS).map(([k, t]) => option(k, t, view.risk)).join("")}</select>
     <select id="f-sort" data-filter="sort" aria-label="סדר">${option("tone", "סדר: לפי צבע", view.sort)}${option("price", "סדר: מהזול ליקר", view.sort)}${option("risk", "סדר: מעט סיכון קודם", view.sort)}${option("name", "סדר: לפי שם", view.sort)}</select>
-    <label class="row"><input id="f-star" type="checkbox" data-filter="star"${view.star ? " checked" : ""}> רק עם כוכב</label></div>
+    <label class="row"><input id="f-star" type="checkbox" data-filter="star"${view.star ? " checked" : ""}> רק עם כוכב</label>
+    <label class="row"><input id="f-hidden" type="checkbox" data-filter="hidden"${view.hidden ? " checked" : ""}> מה שהסרתי</label></div>
     ${small ? '<p class="alert" style="margin-bottom:16px">⚠️ בחברות קטנות יש יותר הונאות, וקשה יותר למכור את המניה. כדאי לבדוק אותן בזהירות רבה יותר.</p>' : ""}
     ${others ? `<p style="margin-bottom:16px">יש עוד ${others} תוצאות לחיפוש ${small ? "בחברות הבינוניות והגדולות" : "בחברות הקטנות"}. <button data-act="page" data-id="${small ? "companies" : "small"}">להציג אותן</button></p>` : ""}
     ${settings.board ? `<div class="board">${Object.entries(STAGES).map(([k, [text, color]]) => { const mine = rows.filter((c) => stageOf(c.ticker) === k);
       return `<section class="col" data-drop="${k}" style="--c:var(${color})"><h2>${text}<span class="num">${mine.length}</span></h2><div class="cards">${mine.map(cardBox).join("") || '<p class="empty small">אפשר לגרור לכאן חברה</p>'}</div></section>`; }).join("")}</div>`
-      : `<div class="box scroll"><table><thead><tr><th></th><th>חברה</th><th>מה היא עושה</th><th>מחיר מתוך 100</th><th>מצב</th><th>סיכון</th><th>שלב</th></tr></thead><tbody>${rows.map((c) =>
-        `<tr><td>${star(c.ticker)}</td><td>${openButton(c.ticker)}</td><td>${esc(c.about)}${isSmall(c) && worth(c) ? `<br><span class="muted small">${worth(c)}</span>` : ""}</td><td class="num">${c.price ?? "–"}</td><td>${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}</td><td>${riskTag(c)}</td><td>${stagePicker(c.ticker)}</td></tr>`).join("") || '<tr><td colspan="7" class="empty">לא נמצאה חברה כזו.</td></tr>'}</tbody></table></div>`}`;
+      : `<div class="box scroll"><table><thead><tr><th></th><th>חברה</th><th>מה היא עושה</th><th>מדינה</th><th>מחיר מתוך 100</th><th>מצב</th><th>סיכון</th><th>שלב</th></tr></thead><tbody>${rows.map((c) =>
+        `<tr><td>${star(c.ticker)}</td><td>${openButton(c.ticker)}${backTag(c)}</td><td>${esc(c.about)}${isSmall(c) && worth(c) ? `<br><span class="muted small">${worth(c)}</span>` : ""}</td><td>${esc(c.country || "–")}</td><td class="num">${c.price ?? "–"}</td><td>${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}</td><td>${riskTag(c)}</td><td>${stagePicker(c.ticker)}</td></tr>`).join("") || '<tr><td colspan="8" class="empty">לא נמצאה חברה כזו.</td></tr>'}</tbody></table></div>`}`;
 }
 const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(c.ticker)}"><div class="top">${openButton(c.ticker)}${star(c.ticker)}</div>
-  <span class="muted small">${esc(c.about)}${isSmall(c) && worth(c) ? " · " + worth(c) : ""}</span>${c.price != null ? `${meter(c.price)}<span class="small num">מחיר ${c.price} מתוך 100</span>` : ""}
-  <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}</span></article>`;
+  <span class="muted small">${esc(c.about)}${c.country ? " · " + esc(c.country) : ""}${isSmall(c) && worth(c) ? " · " + worth(c) : ""}</span>${c.price != null ? `${meter(c.price)}<span class="small num">מחיר ${c.price} מתוך 100</span>` : ""}
+  <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}${backTag(c)}</span></article>`;
 
 // === MODULE: company page ===
 const EARNS = "האם היא מרוויחה?", OWES = "כמה היא חייבת?", INTEREST = "האם הרווח מספיק לריבית?", QUARTER = "מה קרה ב-3 החודשים האחרונים שדווחו?", PAYS = "האם היא מחלקת כסף לבעלי המניות?",
@@ -314,6 +335,8 @@ const EXPLAIN = [
   ["פשיטת רגל", "", "זו אזהרה חמורה. בהליך כזה בעלי המניות עלולים להפסיד את כל הכסף.", ""],
   ["טעויות בדוחות קודמים", "", "זו אזהרה חמורה. גם המספרים שמופיעים כאן אולי לא נכונים.", ""],
   ["לא הצליח לקרוא את הדוח", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
+  ["רשומה מחוץ לטאיוואן", "", "למשל, חברה שרשומה באיי קיימן והמפעלים שלה בסין. אז חלים עליה חוקים של כמה מדינות.", ""],
+  ["הדוח השנתי כתוב בסינית", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
   ["החברה מסין", "", "לפעמים קונים חברה בחו\"ל שיש לה רק חוזה עם העסק בסין, ולא את העסק עצמו.", ""],
   ["בעבר שילמו עליה פחות", "ביחס לרווח, המניה יקרה עכשיו יותר מבעבר.", "", "האם היא זולה לעומת העבר שלה?"],
   ["המכירות ברבעון האחרון ירדו", "", "רבעון הוא 3 חודשים. משווים לאותו רבעון בשנה שעברה.", QUARTER],
@@ -339,7 +362,8 @@ function companyPage(t) {
   return `<article class="company stack"><div class="back"><button id="close" data-act="close">→ חזרה אל "${PAGES[view.page]}"</button></div>
     <div class="row"><h1><bdi>${esc(nameOf(t))}</bdi></h1>${star(t)}</div>
     <p class="muted">${c ? `${esc(c.about)} · ${esc(c.country)} · <bdi>${esc(c.english)}</bdi> · <bdi>${esc(t)}</bdi>${worth(c) ? " · " + worth(c) : ""}` : "החברה כבר לא ברשימת הזולות. ההערות שלך נשמרו."}</p>
-    <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>` : ""}</div>
+    <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>${mine.hide ? `<button data-act="unhide" data-id="${esc(t)}">להחזיר לרשימה</button>` : `<button data-act="hide" data-id="${esc(t)}">לא מעניין אותי</button>`}` : ""}</div>
+    ${c && mine.hide ? `<p class="muted">${better(c) ? `סימנת "לא מעניין אותי", אבל היא חזרה לרשימה. עכשיו היא ${better(c) === "פחות סימני סיכון" ? "עם " : ""}${better(c)}.` : "הסרת אותה מהרשימה. היא תחזור אם תהיה זולה יותר, או אם יהיו לה פחות סימני סיכון."}</p>` : ""}
     ${c ? `${c.cautions.map((w) => `<p class="alert${w.includes("🛑") ? " stop" : ""}">${esc(w)}</p>`).join("")}
     <section class="box"><h2>המחיר: ${c.price} מתוך 100</h2>${meter(c.price)}<p style="margin-top:.5em">על כל 100 שהחברה שווה לפי החישוב, משלמים ${c.price}. אם הרווח יישאר כמו בשנה רגילה, יעברו ${c.years} שנים עד שהוא יגיע למחיר ששולם.</p>
     ${seen.length > 1 ? `<p class="muted small num">איך זה זז: ${seen.map(([d, x]) => `${day(d).getDate()}.${day(d).getMonth() + 1}: ${esc(x.price)}`).join(" · ")}</p>` : ""}<p style="margin-top:.5em"><b>בקצרה:</b> ${esc(c.line)}${/מכירה/.test(c.line) && c.bad.some((x) => /לקנייה או למיזוג|מיזוג או מכירה/.test(x)) ? ' <span class="means">הכוונה למכירה של החברה כולה, ולא להמלצה לקנות או למכור מניות.</span>' : ""}</p></section>
@@ -427,6 +451,7 @@ function sharesScreen() {
 function settingsScreen() {
   const pick = (key, title, options) => `<label class="field">${title}<select id="s-${key}" data-change="setting" data-id="${key}">${options.map(([v, t]) => option(v, t, settings[key])).join("")}</select></label>`;
   return `<div class="head"><h1>הגדרות</h1></div><div class="stack"><section class="box"><h2>מראה</h2><div class="row">${pick("theme", "צבעים", [["auto", "כמו במחשב"], ["light", "בהיר"], ["dark", "כהה"]])}${pick("style", "צפיפות", [["balanced", "מאוזן"], ["airy", "מרווח"], ["dense", "צפוף"]])}${pick("size", "גודל", [["normal", "רגיל"], ["big", "גדול"]])}</div></section>
+    <section class="box stack"><h2>מדינות</h2><p>מדינה בלי סימון לא תופיע ברשימות ובמייל. חברה שכבר התחלת לבדוק תישאר במערכת.</p><div class="row">${countries().map((k, i) => `<label class="row"><input id="land-${i}" type="checkbox" data-change="land" data-id="${esc(k)}"${db.off?.[k] ? "" : " checked"}> ${esc(k)} <span class="muted small num">(${feed.companies.filter((c) => c.country === k).length})</span></label>`).join("")}</div></section>
     <section class="box stack"><h2>גיבוי</h2><p>הנתונים נשמרים ב-GitHub, וכל גרסה קודמת נשארת שם. אפשר גם להוריד עותק למחשב.</p><div class="row"><button data-act="backup">להוריד גיבוי</button><button data-act="csv">הורדה לאקסל</button><label><input id="restore" type="file" accept=".json" data-change="restore" hidden><button data-act="restore">לשחזר מגיבוי</button></label></div></section>
     ${demo ? "" : `<section class="box stack"><h2>החיבור ל-GitHub</h2><p>מחובר אל <code>${esc(link.owner)}/${esc(link.repo)}</code>. קוד הגישה שמור בדפדפן הזה בלבד. במחשב שאנשים אחרים משתמשים בו, כדאי להתנתק בסוף.</p><div class="row"><button data-act="refresh">לרענן נתונים</button><button class="danger" data-act="disconnect">להתנתק מהמחשב הזה</button></div></section>`}
     <section class="box"><h2>קיצורים במקלדת</h2><p><code>/</code> חיפוש · <code>Esc</code> סגירה · <code>Ctrl+Z</code> ביטול הפעולה האחרונה</p></section></div>`;
@@ -518,12 +543,12 @@ function answer(text) {
     return say([c.added.length ? `נכנסו: ${c.added.map(nameOf).join(", ")}.` : "", c.dearer.length ? `כבר לא נראות זולות: ${list(c.dearer)}.` : "", c.unchecked.length ? `לא נבדקו הפעם: ${list(c.unchecked)}.` : ""].filter(Boolean).join("\n") || "אין שינוי ברשימה.", chipsOf(c.added.filter(company)));
   }
   if (/מעט סיכון|פחות סיכון|סיכון נמוך|פחות מסוכנ|בטוחות/.test(text)) {
-    const rows = feed.companies.filter((c) => c.tone !== "bad" && !c.stop && c.risk !== "many").sort((a, b) => a.signs - b.signs);
+    const rows = feed.companies.filter((c) => isShown(c) && c.tone !== "bad" && !c.stop && c.risk !== "many").sort((a, b) => a.signs - b.signs);
     return say(rows.length ? "אלה עם הכי מעט סימני סיכון. זה לא אומר שהן בטוחות, רק שהכלי מצא פחות." : "אין כרגע חברות כאלה.", chipsOf(rows.map((c) => c.ticker)));
   }
   if (first) { const c = company(first); return say(c ? `${c.name}: ${c.about}. מחיר ${c.price} מתוך 100. ${RISKS[c.risk]}.${c.stop ? " 🛑 יש אזהרה חזקה על המספרים." : ""}\n${c.line}` : `${nameOf(first)} כבר לא ברשימת הזולות.`, chipsOf(found)); }
   if (/היום|לעשות|לבדוק|משימות/.test(text)) {
-    const due = dueTasks(), checking = everyone().filter((c) => stageOf(c.ticker) === "check").map((c) => c.ticker);
+    const due = dueTasks(), checking = everyone().filter((c) => stageOf(c.ticker) === "check" && !isHidden(c)).map((c) => c.ticker);
     return say(due.length ? "להיום:\n" + due.map(([, t]) => "• " + t.text).join("\n") : checking.length ? "אין משימות להיום. אפשר להמשיך לברר על אלה:" : "אין משימות להיום. אפשר להתחיל לבדוק אחת מאלה:", chipsOf(checking.length ? checking : startable().map((c) => c.ticker).slice(0, 3)));
   }
   return say("לא הבנתי. אני מבין בקשות כמו:\n• תזכיר לי לבדוק את צים בעוד שבועיים\n• הערה ליורוסיז: לברר למה הדוח איחר\n• תעביר את ויפשופ למעקב\n• תשווה את צים ויורוסיז");
@@ -533,7 +558,7 @@ function ask(text) { text = text.trim(); if (!text) return; log.push({ me: true,
 // === MODULE: start ===
 const SCREENS = { today: todayScreen, companies: () => companiesScreen(false), small: () => companiesScreen(true), tasks: tasksScreen, compare: compareScreen, shares: sharesScreen, settings: settingsScreen };
 function setStage(tickers, stage) {
-  change(`${tickers.map(nameOf).join(", ")}: ${STAGES[stage][0]}`, (d) => { for (const t of tickers) { touch(d, t).stage = stage; const c = company(t); if (c) d.cards[t].seen = { ...(d.cards[t].seen || {}), [feed.date]: { price: c.price, signs: c.signs } }; } });
+  change(`${tickers.map(nameOf).join(", ")}: ${STAGES[stage][0]}`, (d) => { for (const t of tickers) { touch(d, t).stage = stage; delete d.cards[t].hide; const c = company(t); if (c) d.cards[t].seen = { ...(d.cards[t].seen || {}), [feed.date]: { price: c.price, signs: c.signs } }; } });
 }
 function addNote(t, text) { change("ההערה נשמרה.", (d) => { const c = touch(d, t); (c.notes ||= {})[newId()] = { at: new Date().toISOString(), text }; }); }
 const value = (id) => document.getElementById(id)?.value.trim() || "";
@@ -556,6 +581,8 @@ const ACTIONS = {
   ask, undo,
   star(id) { change("", (d) => { const c = touch(d, id); c.star = !c.star; }); },
   begin(id) { setStage([id], "check"); ACTIONS.open(id); },
+  hide(id) { const c = company(id); if (!c) return; change(`${c.name}: הוסרה מהרשימה.`, (d) => { touch(d, id).hide = { at: today(), price: c.price, signs: c.signs, stop: !!c.stop }; }); },
+  unhide(id) { change(`${nameOf(id)}: חזרה לרשימה.`, (d) => { delete d.cards[id].hide; }); },
   board() { settings.board = !settings.board; local.set("settings", settings); render(); },
   note(id) { const text = value("note-" + id); if (!text) return toast("ההערה ריקה."); delete drafts["note-" + id]; addNote(id, text); },
   "drop-note"(id, el) { change("ההערה נמחקה.", (d) => { delete d.cards[id].notes[el.dataset.note]; }); },
@@ -591,8 +618,8 @@ const ACTIONS = {
   },
 };
 const isDate = (x) => typeof x === "string" && /^\d{4}-\d\d-\d\d/.test(x);
-const isBackup = (x) => [x.cards, x.tasks, x.trades].every(isMap)
-  && Object.values(x.cards).every((c) => isMap(c) && [c.notes, c.answers, c.seen].every((m) => m == null || isMap(m)) && Object.values(c.notes || {}).every((n) => isMap(n) && isDate(n.at)) && Object.entries(c.seen || {}).every(([d, v]) => isDate(d) && isMap(v)))
+const isBackup = (x) => [x.cards, x.tasks, x.trades].every(isMap) && (x.off == null || isMap(x.off))
+  && Object.values(x.cards).every((c) => isMap(c) && [c.notes, c.answers, c.seen, c.hide].every((m) => m == null || isMap(m)) && Object.values(c.notes || {}).every((n) => isMap(n) && isDate(n.at)) && Object.entries(c.seen || {}).every(([d, v]) => isDate(d) && isMap(v)))
   && Object.values(x.tasks).every((t) => isMap(t) && typeof t.text === "string" && (t.due == null || isDate(t.due)))
   && Object.values(x.trades).every((t) => isMap(t) && typeof t.ticker === "string" && ["buy", "sell"].includes(t.kind) && t.shares > 0 && t.price > 0 && isDate(t.date));
 const CHANGES = {
@@ -600,6 +627,7 @@ const CHANGES = {
   answer(id, el) { const text = el.value.trim(), q = el.dataset.q; if (text === (card(id).answers?.[q] || "")) return; change("נשמר.", (d) => { const c = touch(d, id); c.answers ||= {}; if (text) c.answers[q] = text; else delete c.answers[q]; }); },
   done(id, el) { change(el.checked ? "כל הכבוד, בוצע." : "", (d) => { d.tasks[id].done = el.checked ? today() : null; }); },
   compare(id, el) { const rows = view.compare.filter(company); if (el.value) rows[+id] = el.value; else rows.splice(+id, 1); view.compare = rows.filter(Boolean); render(); },
+  land(id, el) { if (!el.checked && view.country === id) view.country = ""; change(el.checked ? `${id}: תופיע ברשימות.` : `${id}: לא תופיע ברשימות.`, (d) => { d.off ||= {}; if (el.checked) delete d.off[id]; else d.off[id] = true; }); },
   "trade-company"(id, el) { view.trade = el.value; render(); },
   setting(id, el) { settings[id] = el.value; local.set("settings", settings); applySettings(); render(); },
   async restore(id, el) { // a file with a broken row would stop the screens from opening
