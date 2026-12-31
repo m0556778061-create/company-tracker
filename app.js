@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.19";
+const VERSION = "1.20";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -445,7 +445,7 @@ const EARNS = "האם היא מרוויחה?", OWES = "כמה היא חייבת?
   GROWS = "האם העסק גדל?", KEEPS = "כמה נשאר לה מכל מכירה?", CASH = "האם הרווח נכנס לקופה?", PART = "האם החלק שלי קטן?";
 const DEAL_MEANS = "זה לא אומר שכדאי לקנות את המניה. אם העסקה תאושר, המחיר בה קובע כמה יקבלו על כל מניה. אם היא תתבטל, המניה עלולה לרדת.";
 /** What happened at a company, by the kinds of checker/latest.py. */
-const NO_NEWS = ["דרום קוריאה", "נורווגיה", "פינלנד", "איטליה", "אוסטריה", "פורטוגל", "יוון"]; // no open source of announcements was found
+const NO_NEWS = ["דרום קוריאה", "פינלנד", "איטליה", "אוסטריה", "פורטוגל", "יוון"]; // no open source of announcements was found
 const EVENTS = { bankrupt: "הסדר חובות או פשיטת רגל", deal: "קנייה, מכירה או מיזוג", trouble: "חקירה, תביעה או קנס", capital: "גיוס כסף או תוספת מניות", outlook: "עדכון תחזית", results: "תוצאות כספיות", dividend: "דיבידנד",
   buyback: "קנייה של מניות החברה עצמה", contract: "חוזה או הזמנה גדולה", leader: "שינוי בהנהלה", approval: "אישור מהרשויות", jobs: "קיצוצים או סגירת מפעל", raised: "העלאת תחזית או דיבידנד", lowered: "הורדת תחזית או דיבידנד" };
 const URGENT = ["bankrupt", "deal", "trouble", "capital", "outlook", "raised", "lowered", "leader", "jobs"]; // worth a line on the first screen
