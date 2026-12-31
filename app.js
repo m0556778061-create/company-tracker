@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.8";
+const VERSION = "1.9";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -324,7 +324,7 @@ const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(
   <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}${backTag(c)}</span></article>`;
 
 // === MODULE: changes ===
-const SCANS = { foreign: "ישראל וחברות זרות", domestic: 'ארה"ב', taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", korea: "דרום קוריאה" };
+const SCANS = { foreign: "ישראל וחברות זרות", domestic: 'ארה"ב', taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", korea: "דרום קוריאה" };
 /** A calendar with what each day added and took off, and the full list of the chosen day. Two scans of one day stand together. */
 function changesScreen() {
   const wanted = (r) => (!view.country || r.country === view.country) && !(r.country && db.off?.[r.country] && !followed(r.ticker)) && !(company(r.ticker) && isHidden(company(r.ticker)));
@@ -367,7 +367,7 @@ function changesScreen() {
 }
 
 // === MODULE: later ===
-const GROUPS = { israel: "ישראל", us: 'ארה"ב', world: "שאר העולם", taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", korea: "דרום קוריאה" };
+const GROUPS = { israel: "ישראל", us: 'ארה"ב', world: "שאר העולם", taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", korea: "דרום קוריאה" };
 const HORIZONS = { 91: "אחרי 3 חודשים", 182: "אחרי חצי שנה", 365: "אחרי שנה" };
 const LEARN = 20; // fewer results than this say more about luck than about the rule
 const part = (x) => x == null ? "–" : `<bdi class="${x >= 0 ? "up" : "down"}">${x > 0 ? "+" : ""}${Math.round(x * 100)}%</bdi>`;
@@ -458,6 +458,7 @@ const EXPLAIN = [
   ["קנסה את החברה על הפרת כללי הדיווח", "", "לפעמים זה איחור קטן, ולפעמים סימן שמסתירים משהו. צריך לברר מה קרה.", ""],
   ["שעבדו את רוב המניות", "", "אם הם לא יחזירו את ההלוואה, המלווה עלול למכור הרבה מניות בבת אחת, והמחיר יירד.", ""],
   ["הדוח השנתי כתוב בצרפתית", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
+  ["לא חיפש אזהרות בטקסט", "", "לכן אולי יש בדוח אזהרות שלא מופיעות כאן.", ""],
   ["מספר המניות מחושב", "", "אם נוספו מניות מאז, החברה יקרה יותר ממה שכתוב כאן. כדאי לבדוק כמה מניות יש לה היום.", ""],
   ["המחיר כאן ישן", "", "לפני שמחליטים, צריך לבדוק כמה המניה עולה היום. אם היא התייקרה, היא פחות זולה ממה שכתוב כאן.", ""],
   ["הדוח השנתי כתוב בקוריאנית", "", "לכן אולי יש אזהרות שלא מופיעות כאן, והחישוב פחות בטוח.", ""],
