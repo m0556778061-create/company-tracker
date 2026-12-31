@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.9";
+const VERSION = "1.10";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -36,6 +36,7 @@ async function api(path, options = {}) {
       cache: "no-store", ...options,
       headers: { Authorization: `Bearer ${link.token}`, Accept: options.accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
   } catch { throw new Trouble(0, "אין חיבור ל-GitHub. כדאי לבדוק את האינטרנט."); }
+  if (!reply.ok && (reply.status === 429 || reply.headers.get("x-ratelimit-remaining") === "0")) throw new Trouble(429, "היו יותר מדי בקשות ל-GitHub בשעה האחרונה. צריך לחכות קצת, והכול יחזור לבד.");
   if (!reply.ok) throw new Trouble(reply.status, {
     401: "קוד הגישה לא נכון, או שהתוקף שלו נגמר. צריך ליצור קוד חדש.",
     403: "לקוד הגישה אין הרשאה לכתוב. צריך לבחור Contents ואז Read and write.",
@@ -57,8 +58,9 @@ async function readDb() {
   }
 }
 async function load() {
-  feed = await (await api("contents/data/crm_feed.json", { accept: "application/vnd.github.raw+json" })).json();
-  const found = await readDb(), waiting = local.get("waiting"); // changes that were not sent before the page closed
+  const [fresh, found] = await Promise.all([api("contents/data/crm_feed.json", { accept: "application/vnd.github.raw+json" }).then((r) => r.json()), readDb()]);
+  feed = fresh;
+  const waiting = local.get("waiting"); // changes that were not sent before the page closed
   const own = waiting && waiting.repo === link.owner + "/" + link.repo ? waiting : { base, db };
   db = clean(merge(own.base, own.db, found.data)); base = found.data; sha = found.sha; loadedAt = Date.now(); undoStack.length = 0;
   noteHistory();
@@ -250,6 +252,18 @@ const startable = () => feed.companies.filter((x) => isShown(x) && !isSmall(x) &
 /** The honest limit of the whole method, from reports/backtest.md and reports/signals.md. */
 const PROOF = "<b>חשוב לדעת:</b> בבדיקה על שנים קודמות לא הוכח שחברות \"זולות\" מצליחות יותר. לכן זו רשימה לבדיקה בלבד, ולא המלצה לקנות או למכור.";
 const UPDATES = 3, FRESH = 7; // lines, and days in which something is still news
+const OFTEN = { foreign: 5, domestic: 10, taiwan: 10, brazil: 10, france: 10, benelux: 10, korea: 40 }; // days after which a scan that did not run is a fault
+const CODE_DAYS = 90, CODE_SOON = 10; // how long an access code lasts by the link in welcome()
+/** Faults of the system itself. No mail is sent, so this is the only place that tells about them. */
+function faults() {
+  const last = {}, out = [];
+  for (const s of feed.log || []) if (s.scan && !(last[s.scan] >= s.date)) last[s.scan] = s.date;
+  const late = Object.keys(last).filter((k) => OFTEN[k] && last[k] < iso(plus(-OFTEN[k])));
+  if (late.length) out.push(`<b>תקלה:</b> ${late.map((k) => `${esc(SCANS[k])} לא נבדקו מאז ${short(last[k])}`).join(", ")}. לכן המחירים משם ישנים.`);
+  const left = link?.at ? Math.round((plus(CODE_DAYS, day(link.at)) - day(today())) / 864e5) : null;
+  if (left != null && left <= CODE_SOON) out.push(`<b>קוד הגישה</b> ${left > 0 ? `יפסיק לעבוד בעוד ${left === 1 ? "יום" : left + " ימים"}` : "אולי כבר לא יעבוד בקרוב"}. כדאי ליצור קוד חדש ולהתחבר איתו.`);
+  return out;
+}
 /** The few things worth knowing today, the most important first: [text, action, id]. Nothing is shown when there is nothing. */
 function updates() {
   const since = iso(plus(-FRESH)), scans = (feed.log || []).filter((s) => s.date >= since), out = [], told = new Set(), fit = new Set(startable().map((c) => c.ticker));
@@ -280,7 +294,7 @@ function todayScreen() {
   const news = updates();
   return `<div class="today"><div class="head"><div><h1>${hour < 5 ? "לילה טוב" : hour < 12 ? "בוקר טוב" : hour < 17 ? "צהריים טובים" : "ערב טוב"}</h1>
     <p class="muted">${esc(new Intl.DateTimeFormat("he", { weekday: "long" }).format(now))}, ${esc(hebrewDate(now))} · ${short(today())}</p></div></div>
-    <div class="spread"><div class="side">${news.length ? `<section class="box"><h2>עדכונים</h2><ul class="list">${news.slice(0, UPDATES).map(([, text, act, id]) => `<li><span class="grow">${text}</span><button class="plain" data-act="${act.split(":")[0]}" data-id="${esc(act.split(":")[1] || id)}">לפרטים</button></li>`).join("")}</ul>${news.length > UPDATES ? `<button class="plain more" data-act="page" data-id="changes">עוד ${news.length - UPDATES}, במסך "מה השתנה"</button>` : ""}</section>` : ""}
+    ${faults().map((x) => `<p class="alert" role="alert">${x}</p>`).join("")}<div class="spread"><div class="side">${news.length ? `<section class="box"><h2>עדכונים</h2><ul class="list">${news.slice(0, UPDATES).map(([, text, act, id]) => `<li><span class="grow">${text}</span><button class="plain" data-act="${act.split(":")[0]}" data-id="${esc(act.split(":")[1] || id)}">לפרטים</button></li>`).join("")}</ul>${news.length > UPDATES ? `<button class="plain more" data-act="page" data-id="changes">עוד ${news.length - UPDATES}, במסך "מה השתנה"</button>` : ""}</section>` : ""}
     <section class="box"><h2>המשימות להיום</h2>${due.length ? `<ul class="list">${due.slice(0, TODAY_ROWS).map(taskRow).join("")}</ul>${more(due.length, "tasks", "לכל המשימות")}` : '<p class="muted">אין משימות להיום.</p>'}</section>
     ${checking.length ? `<section class="box"><h2>התחלת לבדוק</h2><ul class="list">${checking.slice(0, TODAY_ROWS).map((x) => { const left = (x.ask || []).filter((q) => !card(x.ticker).answers?.[q]).length;
       return `<li><span class="grow">${openButton(x.ticker)}<br><span class="muted small">${x.gone ? "כבר לא ברשימת הזולות" : left ? `נשארו ${left} שאלות בלי תשובה` : "ענית על כל השאלות. אפשר להחליט."}</span></span><button data-act="open" data-id="${esc(x.ticker)}">להמשיך</button></li>`; }).join("")}</ul>${checking.length > TODAY_ROWS ? `<details id="d-checking"><summary>עוד ${checking.length - TODAY_ROWS} בבדיקה</summary><p class="names">${checking.slice(TODAY_ROWS).map((x) => openButton(x.ticker)).join("")}</p></details>` : ""}</section>` : ""}
@@ -578,7 +592,7 @@ function sharesScreen() {
 function settingsScreen() {
   const pick = (key, title, options) => `<label class="field">${title}<select id="s-${key}" data-change="setting" data-id="${key}">${options.map(([v, t]) => option(v, t, settings[key])).join("")}</select></label>`;
   return `<div class="head"><h1>הגדרות</h1></div><div class="stack"><section class="box"><h2>מראה</h2><div class="row">${pick("theme", "צבעים", [["auto", "כמו במחשב"], ["light", "בהיר"], ["dark", "כהה"]])}${pick("style", "צפיפות", [["balanced", "מאוזן"], ["airy", "מרווח"], ["dense", "צפוף"]])}${pick("size", "גודל", [["normal", "רגיל"], ["big", "גדול"]])}</div></section>
-    <section class="box stack"><h2>מדינות</h2><p>מדינה בלי סימון לא תופיע ברשימות ובמייל. חברה שכבר התחלת לבדוק תישאר במערכת.</p><div class="row">${countries().map((k, i) => `<label class="row"><input id="land-${i}" type="checkbox" data-change="land" data-id="${esc(k)}"${db.off?.[k] ? "" : " checked"}> ${esc(k)} <span class="muted small num">(${feed.companies.filter((c) => c.country === k).length})</span></label>`).join("")}</div></section>
+    <section class="box stack"><h2>מדינות</h2><p>מדינה בלי סימון לא תופיע ברשימות. חברה שכבר התחלת לבדוק תישאר במערכת.</p><div class="row">${countries().map((k, i) => `<label class="row"><input id="land-${i}" type="checkbox" data-change="land" data-id="${esc(k)}"${db.off?.[k] ? "" : " checked"}> ${esc(k)} <span class="muted small num">(${feed.companies.filter((c) => c.country === k).length})</span></label>`).join("")}</div></section>
     <section class="box stack"><h2>גיבוי</h2><p>הנתונים נשמרים ב-GitHub, וכל גרסה קודמת נשארת שם. אפשר גם להוריד עותק למחשב.</p><div class="row"><button data-act="backup">להוריד גיבוי</button><button data-act="csv">הורדה לאקסל</button><label><input id="restore" type="file" accept=".json" data-change="restore" hidden><button data-act="restore">לשחזר מגיבוי</button></label></div></section>
     ${demo ? "" : `<section class="box stack"><h2>החיבור ל-GitHub</h2><p>מחובר אל <code>${esc(link.owner)}/${esc(link.repo)}</code>. קוד הגישה שמור בדפדפן הזה בלבד. במחשב שאנשים אחרים משתמשים בו, כדאי להתנתק בסוף.</p><div class="row"><button data-act="refresh">לרענן נתונים</button><button class="danger" data-act="disconnect">להתנתק מהמחשב הזה</button></div></section>`}
     <section class="box"><h2>קיצורים במקלדת</h2><p><code>/</code> חיפוש · <code>Esc</code> סגירה · <code>Ctrl+Z</code> ביטול הפעולה האחרונה</p></section></div>`;
@@ -742,7 +756,7 @@ const ACTIONS = {
   async connect() {
     const [owner, repo] = value("w-repo").replace(/^https:\/\/github\.com\//, "").replace(/\/+$/, "").split("/"), token = value("w-token");
     if (!owner || !repo || !token) { view.error = "צריך למלא את שני השדות."; return welcome(owner && repo ? `${owner}/${repo}` : ""); }
-    link = { owner, repo, token }; base = EMPTY(); db = EMPTY(); app.innerHTML = '<p class="loading">מתחבר…</p>';
+    link = { owner, repo, token, at: today() }; base = EMPTY(); db = EMPTY(); app.innerHTML = '<p class="loading">מתחבר…</p>';
     try { await load(); if (saveState === "failed") throw new Trouble(403, saveError); local.set("link", link); view.error = ""; render(); }
     catch (error) { clearTimeout(saveTimer); local.set("waiting", null); link = null; feed = null; saveState = "saved"; view.error = error.message; welcome(`${owner}/${repo}`); }
   },
@@ -811,6 +825,7 @@ function startDemo() {
   render();
 }
 async function start() {
+  if (window.top !== window.self) { app.textContent = "אי אפשר לפתוח את המערכת בתוך אתר אחר."; return; } // so that no other site can lead clicks into it
   applySettings(); matchMedia("(prefers-color-scheme:dark)").addEventListener("change", applySettings);
   if (!link) return welcome();
   try { await load(); render(); }
