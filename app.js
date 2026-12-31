@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.15";
+const VERSION = "1.16";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -262,7 +262,7 @@ const startable = () => feed.companies.filter((x) => isShown(x) && suits(x) && !
 /** The honest limit of the whole method, from reports/backtest.md and reports/signals.md. */
 const PROOF = "<b>חשוב לדעת:</b> בבדיקה על שנים קודמות לא הוכח שחברות \"זולות\" מצליחות יותר. לכן זו רשימה לבדיקה בלבד, ולא המלצה לקנות או למכור.";
 const UPDATES = 3, FRESH = 7; // lines, and days in which something is still news
-const OFTEN = { foreign: 5, domestic: 10, taiwan: 10, brazil: 10, france: 10, benelux: 10, sweden: 40, spain: 40, korea: 40 }; // days after which a scan that did not run is a fault
+const OFTEN = { foreign: 5, domestic: 10, taiwan: 10, brazil: 10, france: 10, benelux: 10, sweden: 40, spain: 40, denmark: 40, korea: 40 }; // days after which a scan that did not run is a fault
 const CODE_DAYS = 90, CODE_SOON = 10; // how long an access code lasts by the link in welcome()
 /** Faults of the system itself. No mail is sent, so this is the only place that tells about them. */
 function faults() {
@@ -368,7 +368,7 @@ const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(
   <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}${backTag(c)}</span></article>`;
 
 // === MODULE: changes ===
-const SCANS = { foreign: "ישראל וחברות זרות", domestic: 'ארה"ב', taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", sweden: "שבדיה", spain: "ספרד", korea: "דרום קוריאה" };
+const SCANS = { foreign: "ישראל וחברות זרות", domestic: 'ארה"ב', taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", sweden: "שבדיה", spain: "ספרד", denmark: "דנמרק", korea: "דרום קוריאה" };
 /** A calendar with what each day added and took off, and the full list of the chosen day. Two scans of one day stand together. */
 function changesScreen() {
   const wanted = (r) => (!view.country || r.country === view.country) && !(r.country && db.off?.[r.country] && !followed(r.ticker)) && !(company(r.ticker) && isHidden(company(r.ticker)));
@@ -411,7 +411,7 @@ function changesScreen() {
 }
 
 // === MODULE: later ===
-const GROUPS = { israel: "ישראל", us: 'ארה"ב', world: "שאר העולם", taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", sweden: "שבדיה", spain: "ספרד", korea: "דרום קוריאה" };
+const GROUPS = { israel: "ישראל", us: 'ארה"ב', world: "שאר העולם", taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", sweden: "שבדיה", spain: "ספרד", denmark: "דנמרק", korea: "דרום קוריאה" };
 const HORIZONS = { 91: "אחרי 3 חודשים", 182: "אחרי חצי שנה", 365: "אחרי שנה" };
 const LEARN = 20; // fewer results than this say more about luck than about the rule
 const part = (x) => x == null ? "–" : `<bdi class="${x >= 0 ? "up" : "down"}">${x > 0 ? "+" : ""}${Math.round(x * 100)}%</bdi>`;
@@ -447,7 +447,7 @@ const EVENTS = { bankrupt: "הסדר חובות או פשיטת רגל", deal: "
   buyback: "קנייה של מניות החברה עצמה", contract: "חוזה או הזמנה גדולה", leader: "שינוי בהנהלה", approval: "אישור מהרשויות", jobs: "קיצוצים או סגירת מפעל", raised: "העלאת תחזית או דיבידנד", lowered: "הורדת תחזית או דיבידנד" };
 const URGENT = ["bankrupt", "deal", "trouble", "capital", "outlook", "raised", "lowered", "leader", "jobs"]; // worth a line on the first screen
 function latestBox(c) {
-  if (!c.latest) return c.country === "דרום קוריאה" ? "" : '<section class="box"><h2>מה קרה לאחרונה</h2><p class="muted">עוד לא נבדק. זה מתעדכן פעם ביום.</p></section>';
+  if (!c.latest) return ["דרום קוריאה", "דנמרק"].includes(c.country) ? "" : '<section class="box"><h2>מה קרה לאחרונה</h2><p class="muted">עוד לא נבדק. זה מתעדכן פעם ביום.</p></section>';
   const rows = c.latest.events.filter(([, kind]) => EVENTS[kind]);
   return `<section class="box"><h2>מה קרה לאחרונה</h2>${rows.length ? `<ul class="list">${rows.map(([d, kind, title]) => `<li><span class="grow"><b>${EVENTS[kind]}</b> <span class="muted small">${short(d)}</span><br><bdi class="muted small">${esc(title)}</bdi></span></li>`).join("")}</ul>` : '<p class="muted">לא נמצא אירוע חשוב בחודשיים האחרונים.</p>'}
     <p class="muted small" style="margin-top:8px">נבדק ב-${short(c.latest.day)}, לפי כותרות בלבד. הנושא בעברית נקבע לפי מילים בכותרת, ולכן יכולה להיות טעות.</p></section>`;
