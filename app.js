@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.17";
+const VERSION = "1.18";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -449,7 +449,7 @@ const EVENTS = { bankrupt: "הסדר חובות או פשיטת רגל", deal: "
   buyback: "קנייה של מניות החברה עצמה", contract: "חוזה או הזמנה גדולה", leader: "שינוי בהנהלה", approval: "אישור מהרשויות", jobs: "קיצוצים או סגירת מפעל", raised: "העלאת תחזית או דיבידנד", lowered: "הורדת תחזית או דיבידנד" };
 const URGENT = ["bankrupt", "deal", "trouble", "capital", "outlook", "raised", "lowered", "leader", "jobs"]; // worth a line on the first screen
 function latestBox(c) {
-  if (!c.latest) return ["דרום קוריאה", "דנמרק"].includes(c.country) ? "" : '<section class="box"><h2>מה קרה לאחרונה</h2><p class="muted">עוד לא נבדק. זה מתעדכן פעם ביום.</p></section>';
+  if (!c.latest) return c.country === "דרום קוריאה" ? "" : '<section class="box"><h2>מה קרה לאחרונה</h2><p class="muted">עוד לא נבדק. זה מתעדכן פעם ביום.</p></section>';
   const rows = c.latest.events.filter(([, kind]) => EVENTS[kind]);
   return `<section class="box"><h2>מה קרה לאחרונה</h2>${rows.length ? `<ul class="list">${rows.map(([d, kind, title]) => `<li><span class="grow"><b>${EVENTS[kind]}</b> <span class="muted small">${short(d)}</span><br><bdi class="muted small">${esc(title)}</bdi></span></li>`).join("")}</ul>` : '<p class="muted">לא נמצא אירוע חשוב בחודשיים האחרונים.</p>'}
     <p class="muted small" style="margin-top:8px">נבדק ב-${short(c.latest.day)}, לפי כותרות בלבד. הנושא בעברית נקבע לפי מילים בכותרת, ולכן יכולה להיות טעות.</p></section>`;
@@ -493,6 +493,11 @@ const EXPLAIN = [
   ["קנייה או מכירה של עסק גדול", "", "המספרים שכאן הם מלפני העסקה, ולכן צריך לבדוק מה השתנה.", ""],
   ["לקנייה או למיזוג", "בחדשות כתוב שרוצים לקנות את החברה כולה, או למזג אותה עם חברה אחרת.", DEAL_MEANS, ""],
   ["מיזוג או מכירה שהחברה", "הוגשו מסמכים על מכירה או מיזוג של חברה שלמה, והיא קשורה אליהם.", DEAL_MEANS, ""],
+  ["חקירה או תביעה רשמית", "בדוח השנתי כתוב על חקירה או תביעה רשמית שקשורה לחברה.", "ייתכן שזה עניין ישן שכבר נסגר. צריך לקרוא בדוח מה קרה, וכמה זה יכול לעלות.", ""],
+  ["לא עמדה בתנאים של הלוואה", "בדוח כתוב שהחברה לא עמדה בתנאים של הלוואה, או שהמלווים ויתרו לה עליהם.", "במצב כזה המלווים יכולים לדרוש את הכסף מוקדם. צריך לבדוק אם זה הסתדר.", OWES],
+  ["נפגעה מפריצה למחשבים", "", "צריך לבדוק כמה זה עלה, ואם העבודה חזרה לרגיל.", ""],
+  ["תלוי בלקוח אחד", "חלק גדול מהמכירות מגיע מלקוח אחד.", "אם הוא יפסיק לקנות, הרווח ייפגע הרבה.", ""],
+  ["מחקה חלק גדול מהרכוש", "החברה רשמה שרכוש שלה שווה הרבה פחות ממה שחשבה.", "זה קורה בדרך כלל כשעסק שקנתה מצליח פחות מהצפוי.", ""],
   ["חקירה, תביעה או קנס", "", "ייתכן שהיא תצטרך לשלם סכום גדול. צריך לברר כמה, ומה כבר נסגר.", ""],
   ["הורידה את התחזית", "", "כלומר, החברה עצמה מצפה להרוויח פחות או לחלק פחות.", ""],
   ["תתקשה לשלם את חובותיה", "", "זה חישוב מתוך הדוחות, ולא דבר שהחברה הודיעה.", ""],
