@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.11";
+const VERSION = "1.12";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -273,6 +273,8 @@ function updates() {
   for (const c of feed.companies) {
     if (better(c) && !told.has(c.ticker)) add(2, c.ticker, `<b>${esc(c.name)}</b> חזרה לרשימה: עכשיו היא ${better(c) === "פחות סימני סיכון" ? "עם " : ""}${better(c)}.`);
     if (!followed(c.ticker)) continue;
+    const event = (c.latest?.events || []).find(([d, kind]) => d >= since && URGENT.includes(kind));
+    if (event) add(1, c.ticker, `<b>${esc(c.name)}</b>: ${EVENTS[event[1]]}, ב-${short(event[0])}.`);
     const seen = Object.entries(card(c.ticker).seen || {}).sort(), last = seen.at(-1), before = seen.at(-2);
     if (!before || last[0] < since) continue;
     const newer = (k) => last[1][k] && before[1][k] && last[1][k] > before[1][k]; // only when both scans said it
@@ -430,6 +432,16 @@ function laterScreen() {
 const EARNS = "האם היא מרוויחה?", OWES = "כמה היא חייבת?", INTEREST = "האם הרווח מספיק לריבית?", QUARTER = "מה קרה ב-3 החודשים האחרונים שדווחו?", PAYS = "האם היא מחלקת כסף לבעלי המניות?",
   GROWS = "האם העסק גדל?", KEEPS = "כמה נשאר לה מכל מכירה?", CASH = "האם הרווח נכנס לקופה?", PART = "האם החלק שלי קטן?";
 const DEAL_MEANS = "זה לא אומר שכדאי לקנות את המניה. אם העסקה תאושר, המחיר בה קובע כמה יקבלו על כל מניה. אם היא תתבטל, המניה עלולה לרדת.";
+/** What happened at a company, by the kinds of checker/latest.py. */
+const EVENTS = { bankrupt: "הסדר חובות או פשיטת רגל", deal: "קנייה, מכירה או מיזוג", trouble: "חקירה, תביעה או קנס", capital: "גיוס כסף או תוספת מניות", outlook: "עדכון תחזית", results: "תוצאות כספיות", dividend: "דיבידנד",
+  buyback: "קנייה של מניות החברה עצמה", contract: "חוזה או הזמנה גדולה", leader: "שינוי בהנהלה", approval: "אישור מהרשויות", jobs: "קיצוצים או סגירת מפעל" };
+const URGENT = ["bankrupt", "deal", "trouble", "capital", "outlook", "leader", "jobs"]; // worth a line on the first screen
+function latestBox(c) {
+  if (!c.latest) return c.country === "דרום קוריאה" ? "" : '<section class="box"><h2>מה קרה לאחרונה</h2><p class="muted">עוד לא נבדק. זה מתעדכן פעם ביום.</p></section>';
+  const rows = c.latest.events.filter(([, kind]) => EVENTS[kind]);
+  return `<section class="box"><h2>מה קרה לאחרונה</h2>${rows.length ? `<ul class="list">${rows.map(([d, kind, title]) => `<li><span class="grow"><b>${EVENTS[kind]}</b> <span class="muted small">${short(d)}</span><br><bdi class="muted small">${esc(title)}</bdi></span></li>`).join("")}</ul>` : '<p class="muted">לא נמצא אירוע חשוב בחודשיים האחרונים.</p>'}
+    <p class="muted small" style="margin-top:8px">נבדק ב-${short(c.latest.day)}, לפי כותרות בלבד. הנושא בעברית נקבע לפי מילים בכותרת, ולכן יכולה להיות טעות.</p></section>`;
+}
 /** What a finding compares, in full: [part of the scan's sentence, the clear sentence or "" to keep it, what it means, the check that holds the numbers]. The limits are those of checker/history.py and checker/simple.py. */
 const EXPLAIN = [
   ["בדיווח האחרון לא הייתה ירידה", "ברבעון האחרון לא הייתה ירידה לעומת אותו רבעון בשנה שעברה.", "זו השוואה של 3 חודשים בלבד. היא לא אומרת שהחברה חזרה לרווח של השנים הקודמות.", QUARTER],
@@ -527,6 +539,7 @@ function companyPage(t) {
     <section class="box"><h2>המחיר: ${c.price} מתוך 100</h2>${meter(c.price)}<p style="margin-top:.5em">על כל 100 שהחברה שווה לפי החישוב, משלמים ${c.price}. אם הרווח יישאר כמו בשנה רגילה, יעברו ${c.years} שנים עד שהוא יגיע למחיר ששולם.</p>
     ${seen.length > 1 ? `<p class="muted small num">איך זה זז: ${seen.map(([d, x]) => `${day(d).getDate()}.${day(d).getMonth() + 1}: ${esc(x.price)}`).join(" · ")}</p>` : ""}<p style="margin-top:.5em"><b>בקצרה:</b> ${esc(c.line)}${/מכירה/.test(c.line) && c.bad.some((x) => /לקנייה או למיזוג|מיזוג או מכירה/.test(x)) ? ' <span class="means">הכוונה למכירה של החברה כולה, ולא להמלצה לקנות או למכור מניות.</span>' : ""}</p></section>
     <div class="two"><section class="box"><h2>מה טוב בה</h2>${findings(c.good, c, "--ok")}</section><section class="box"><h2>מה הסיכונים</h2>${findings(c.bad, c, "--bad")}</section></div>` : ""}
+    ${c ? latestBox(c) : ""}
     ${questions.length ? `<section class="box"><h2>מה לברר לפני שמחליטים</h2><p class="muted small">כותבים תשובה קצרה, והיא נשמרת לבד.</p>${questions.map((q, i) => `<div class="ask"><label for="q${i}">${mine.answers?.[q] ? "✓ " : ""}${esc(q)}</label><textarea id="q${i}" rows="1" data-change="answer" data-id="${esc(t)}" data-q="${esc(q)}" placeholder="מה מצאתי">${esc(mine.answers?.[q] || "")}</textarea></div>`).join("")}</section>` : ""}
     <section class="box stack"><h2>ההערות שלי</h2><textarea id="note-${esc(t)}" data-draft aria-label="הערה חדשה" placeholder="למשל: פסלתי כי יש לה יותר מדי חובות"></textarea><div><button class="main" data-act="note" data-id="${esc(t)}">לשמור הערה</button></div>
     ${notes.map(([id, n]) => `<div class="note"><div class="row muted small">${short(n.at.slice(0, 10))}<button class="plain danger push" data-act="drop-note" data-id="${esc(t)}" data-note="${esc(id)}">למחוק</button></div>${esc(n.text)}</div>`).join("")}</section>
