@@ -434,8 +434,8 @@ const EARNS = "האם היא מרוויחה?", OWES = "כמה היא חייבת?
 const DEAL_MEANS = "זה לא אומר שכדאי לקנות את המניה. אם העסקה תאושר, המחיר בה קובע כמה יקבלו על כל מניה. אם היא תתבטל, המניה עלולה לרדת.";
 /** What happened at a company, by the kinds of checker/latest.py. */
 const EVENTS = { bankrupt: "הסדר חובות או פשיטת רגל", deal: "קנייה, מכירה או מיזוג", trouble: "חקירה, תביעה או קנס", capital: "גיוס כסף או תוספת מניות", outlook: "עדכון תחזית", results: "תוצאות כספיות", dividend: "דיבידנד",
-  buyback: "קנייה של מניות החברה עצמה", contract: "חוזה או הזמנה גדולה", leader: "שינוי בהנהלה", approval: "אישור מהרשויות", jobs: "קיצוצים או סגירת מפעל" };
-const URGENT = ["bankrupt", "deal", "trouble", "capital", "outlook", "leader", "jobs"]; // worth a line on the first screen
+  buyback: "קנייה של מניות החברה עצמה", contract: "חוזה או הזמנה גדולה", leader: "שינוי בהנהלה", approval: "אישור מהרשויות", jobs: "קיצוצים או סגירת מפעל", raised: "העלאת תחזית או דיבידנד", lowered: "הורדת תחזית או דיבידנד" };
+const URGENT = ["bankrupt", "deal", "trouble", "capital", "outlook", "raised", "lowered", "leader", "jobs"]; // worth a line on the first screen
 function latestBox(c) {
   if (!c.latest) return c.country === "דרום קוריאה" ? "" : '<section class="box"><h2>מה קרה לאחרונה</h2><p class="muted">עוד לא נבדק. זה מתעדכן פעם ביום.</p></section>';
   const rows = c.latest.events.filter(([, kind]) => EVENTS[kind]);
