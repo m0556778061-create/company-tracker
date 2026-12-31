@@ -2,7 +2,7 @@
 // === MODULE: store ===
 // The database is plain nested objects keyed by id, so two versions of it can be merged key by key.
 const EMPTY = () => ({ version: 1, cards: {}, tasks: {}, trades: {} });
-const VERSION = "1.16";
+const VERSION = "1.17";
 const DEFAULT_REPO = "stock-investment-checker";
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem("crm-" + key)); } catch { return null; } },
@@ -189,6 +189,8 @@ const followed = (t) => stageOf(t) !== "new" || !!card(t).star || Object.keys(ca
 /** Companies to show. A company the owner follows stays, also when its country is turned off. */
 const isShown = (c) => !isHidden(c) && (c.gone || !db.off?.[c.country] || followed(c.ticker));
 const countries = () => [...new Set([...feed.companies.map((c) => c.country), ...Object.keys(db.off || {})])].sort((a, b) => a.localeCompare(b, "he"));
+/** Said beside the name: two years of loss in a row are the clearest reason to doubt a low price. */
+const lossTag = (c) => c.losing ? ' <span class="tag t-bad" title="הפסידה שנתיים ברצף">אולי זולה בצדק</span>' : "";
 const backTag = (c) => c.gone || !better(c) ? "" : `<span class="tag r-few">חזרה: ${better(c)}</span>`;
 const touch = (d, t) => (d.cards[t] ||= { name: nameOf(t) });
 const option = (value, text, chosen) => `<option value="${esc(value)}"${value === chosen ? " selected" : ""}>${esc(text)}</option>`;
@@ -361,11 +363,11 @@ function companiesScreen(small) {
     ${settings.board ? `<div class="board">${Object.entries(STAGES).map(([k, [text, color]]) => { const mine = rows.filter((c) => stageOf(c.ticker) === k);
       return `<section class="col" data-drop="${k}" style="--c:var(${color})"><h2>${text}<span class="num">${mine.length}</span></h2><div class="cards">${mine.map(cardBox).join("") || '<p class="empty small">אפשר לגרור לכאן חברה</p>'}</div></section>`; }).join("")}</div>`
       : `<div class="box scroll"><table><thead><tr><th></th><th>חברה</th><th>מה היא עושה</th><th>מדינה</th><th>מחיר מתוך 100</th><th>מצב</th><th>סיכון</th><th>נבדקה</th><th>שלב</th></tr></thead><tbody>${rows.map((c) =>
-        `<tr><td>${star(c.ticker)}</td><td>${openButton(c.ticker)}${backTag(c)}</td><td>${esc(c.about)}${isSmall(c) && worth(c) ? `<br><span class="muted small">${worth(c)}</span>` : ""}</td><td>${esc(c.country || "–")}</td><td class="num">${c.price ?? "–"}</td><td>${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}</td><td>${riskTag(c)}</td><td class="num small">${c.checked ? short(c.checked) : "–"}</td><td>${stagePicker(c.ticker)}</td></tr>`).join("") || '<tr><td colspan="9" class="empty">לא נמצאה חברה כזו.</td></tr>'}</tbody></table></div>`}`;
+        `<tr><td>${star(c.ticker)}</td><td>${openButton(c.ticker)}${lossTag(c)}${backTag(c)}</td><td>${esc(c.about)}${isSmall(c) && worth(c) ? `<br><span class="muted small">${worth(c)}</span>` : ""}</td><td>${esc(c.country || "–")}</td><td class="num">${c.price ?? "–"}</td><td>${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}</td><td>${riskTag(c)}</td><td class="num small">${c.checked ? short(c.checked) : "–"}</td><td>${stagePicker(c.ticker)}</td></tr>`).join("") || '<tr><td colspan="9" class="empty">לא נמצאה חברה כזו.</td></tr>'}</tbody></table></div>`}`;
 }
 const cardBox = (c) => `<article class="card" draggable="true" data-card="${esc(c.ticker)}"><div class="top">${openButton(c.ticker)}${star(c.ticker)}</div>
   <span class="muted small">${esc(c.about)}${c.country ? " · " + esc(c.country) : ""}${isSmall(c) && worth(c) ? " · " + worth(c) : ""}</span>${c.price != null ? `${meter(c.price)}<span class="small num">מחיר ${c.price} מתוך 100</span>` : ""}
-  <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}${backTag(c)}</span></article>`;
+  <span class="row" style="gap:5px">${c.tone ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>` : ""}${riskTag(c)}${lossTag(c)}${backTag(c)}</span></article>`;
 
 // === MODULE: changes ===
 const SCANS = { foreign: "ישראל וחברות זרות", domestic: 'ארה"ב', taiwan: "טאיוואן", brazil: "ברזיל", france: "צרפת", benelux: "הולנד ובלגיה", sweden: "שבדיה", spain: "ספרד", denmark: "דנמרק", korea: "דרום קוריאה" };
@@ -543,7 +545,7 @@ function companyPage(t) {
   return `<article class="company stack"><div class="back"><button id="close" data-act="close">→ חזרה אל "${PAGES[view.page]}"</button></div>
     <div class="row"><h1><bdi>${esc(nameOf(t))}</bdi></h1>${star(t)}</div>
     <p class="muted">${c ? `${esc(c.about)} · ${esc(c.country)} · <bdi>${esc(c.english)}</bdi> · <bdi>${esc(t)}</bdi>${worth(c) ? " · " + worth(c) : ""}${c.checked ? `<br><span class="small">נבדקה ב-${short(c.checked)}${c.period ? `, לפי דוח שנתי עד ${short(c.period)}` : ""}${c.filed && c.filed !== c.period ? `. הדוח האחרון פורסם ב-${short(c.filed)}` : ""}.${c.next ? ` הדוח הבא צפוי ${c.about_when ? "בערך " : ""}ב-${short(c.next)}.` : ""}</span>` : ""}` : "החברה כבר לא ברשימת הזולות. ההערות שלך נשמרו."}</p>
-    <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>${mine.hide ? `<button data-act="unhide" data-id="${esc(t)}">להחזיר לרשימה</button>` : `<button data-act="hide" data-id="${esc(t)}">לא מעניין אותי</button>`}` : ""}</div>
+    <div class="row"><label class="row">שלב: ${stagePicker(t)}</label>${c ? `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>${riskTag(c)}${lossTag(c)}<button data-act="to-compare" data-id="${esc(t)}">להשוות</button>${mine.hide ? `<button data-act="unhide" data-id="${esc(t)}">להחזיר לרשימה</button>` : `<button data-act="hide" data-id="${esc(t)}">לא מעניין אותי</button>`}` : ""}</div>
     ${c && mine.hide ? `<p class="muted">${better(c) ? `סימנת "לא מעניין אותי", אבל היא חזרה לרשימה. עכשיו היא ${better(c) === "פחות סימני סיכון" ? "עם " : ""}${better(c)}.` : "הסרת אותה מהרשימה. היא תחזור אם תהיה זולה יותר, או אם יהיו לה פחות סימני סיכון."}</p>` : ""}
     ${c ? `${c.cautions.map((w) => `<p class="alert${w.includes("🛑") ? " stop" : ""}">${esc(w)}</p>`).join("")}
     <section class="box"><h2>המחיר: ${c.price} מתוך 100</h2>${meter(c.price)}<p style="margin-top:.5em">על כל 100 שהחברה שווה לפי החישוב, משלמים ${c.price}. אם הרווח יישאר כמו בשנה רגילה, יעברו ${c.years} שנים עד שהוא יגיע למחיר ששולם.</p>
@@ -587,7 +589,7 @@ function compareScreen() {
   return `<div class="head"><h1>השוואה בין חברות</h1></div><div class="row" style="margin-bottom:16px">${[0, 1, 2].map((i) => `<select id="cmp${i}" data-change="compare" data-id="${i}" aria-label="חברה ${i + 1}">${option("", i < 2 ? "לבחור חברה" : "עוד חברה (לא חובה)", picked[i] || "")}${feed.companies.filter((c) => c.ticker === picked[i] || !picked.includes(c.ticker)).map((c) => option(c.ticker, c.name, picked[i])).join("")}</select>`).join("")}</div>
     ${rows.length < 2 ? '<p class="box empty">בוחרים שתי חברות, והן יופיעו כאן זו ליד זו.</p>' : `<div class="box scroll"><table><thead><tr><th></th>${rows.map((c) => `<th>${openButton(c.ticker)}</th>`).join("")}</tr></thead><tbody>
     ${line("מה היא עושה", (c) => esc(c.about))}${line("מדינה", (c) => esc(c.country))}${line("מחיר מתוך 100", (c) => `<b class="num">${c.price}</b>${meter(c.price)}`)}${line("שנות רווח להחזר המחיר", (c) => `<span class="num">${c.years}</span>`)}
-    ${line("מצב", (c) => `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>`)}${line("סיכון", (c) => `${riskTag(c)} <span class="num">(${c.signs})</span>`)}${line("בקצרה", (c) => esc(c.line))}
+    ${line("מצב", (c) => `<span class="tag t-${c.tone}">${TONES[c.tone]}</span>`)}${line("סיכון", (c) => `${riskTag(c)} <span class="num">(${c.signs})</span>${lossTag(c)}`)}${line("בקצרה", (c) => esc(c.line))}
     ${questions.map((q) => line(esc(q), (c) => { const x = c.checks.find((r) => r[0] === q); return x ? `${verdict(x[2])} <span class="small">${esc(x[1])}</span>` : "אין נתון"; })).join("")}</tbody></table></div>
     <p class="muted small" style="margin-top:12px">מחיר נמוך יותר לא אומר שהחברה טובה יותר. כדאי לקרוא גם את הסיכונים.</p>`}`;
 }
